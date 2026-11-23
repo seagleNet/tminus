@@ -30,7 +30,7 @@ pub enum FontKind {
 }
 
 // ANSI Shadow digits. Each row of a glyph has the same width.
-const SHADOW: [[&str; 6]; 16] = [
+const SHADOW: [[&str; 6]; 18] = [
     [
         " ██████╗ ",
         "██╔═████╗",
@@ -69,6 +69,9 @@ const SHADOW: [[&str; 6]; 16] = [
         "╚═╝     ╚═╝",
     ],
     ["  ", "  ", "  ", "  ", "  ", "  "],
+    // AM / PM of a 12h `--clock`.
+    [" █████╗ ", "██╔══██╗", "███████║", "██╔══██║", "██║  ██║", "╚═╝  ╚═╝"],
+    ["██████╗ ", "██╔══██╗", "██████╔╝", "██╔═══╝ ", "██║     ", "╚═╝     "],
 ];
 /// Digits are padded to this width so the clock doesn't jitter as they change.
 const SHADOW_DIGIT_W: usize = 9;
@@ -147,6 +150,8 @@ fn glyph_index(c: char) -> Option<usize> {
         'h' | 'H' => Some(13),
         'm' | 'M' => Some(14),
         ' ' => Some(15),
+        'a' | 'A' => Some(16),
+        'p' | 'P' => Some(17),
         _ => None,
     }
 }

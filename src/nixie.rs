@@ -2018,8 +2018,9 @@ struct SlotKey {
     theme: String,
 }
 
-/// Each tube in turn runs through all ten digits and back to the time, like
-/// a nixie clock's cathode poisoning prevention ("slot machine").
+/// Each tube in turn runs through all its cathodes (ten digits, or its
+/// letters: AM/PM, a done-text) and back to the time, like a nixie clock's
+/// cathode poisoning prevention ("slot machine").
 struct SlotMachine;
 
 /// How long each digit shows, and the delay from one tube to the next.
@@ -2040,10 +2041,11 @@ fn slot_duration(tubes: usize) -> f32 {
     tubes.saturating_sub(1) as f32 * slot_stagger(tubes) + 10.5 * SLOT_STEP
 }
 
-/// The digit a tube shows `t` seconds into its run: 0 to 9, then `digit`.
-fn slot_digit(t: f32, digit: u8) -> u8 {
-    let step = (t / SLOT_STEP).floor();
-    if (0.0..10.0).contains(&step) { step as u8 } else { digit }
+/// The cathode a tube of `n` shows `t` seconds into its run: each in turn,
+/// then `k`. Any group takes as long as the ten digits.
+fn slot_digit(t: f32, k: u8, n: usize) -> u8 {
+    let step = (t / SLOT_STEP * n as f32 / 10.0).floor();
+    if (0.0..n as f32).contains(&step) { step as u8 } else { k }
 }
 
 pub fn slot_machine() -> Box<dyn Effect> {
@@ -2057,31 +2059,19 @@ impl Effect for SlotMachine {
             sc.draw_settled(f);
             return true;
         };
-        let is_digit = |s: &Slot| {
-            matches!(
-                s.lamp,
-                Lamp::Tube {
-                    group: Group::Digits,
-                    ..
-                }
-            )
-        };
-        let tubes = nx.slots.iter().filter(|s| is_digit(s)).count();
+        let is_tube = |s: &Slot| matches!(s.lamp, Lamp::Tube { .. });
+        let tubes = nx.slots.iter().filter(|s| is_tube(s)).count();
         let stagger = slot_stagger(tubes);
         let mut rank = vec![0; nx.slots.len()];
         let mut r = 0;
         for (n, s) in nx.slots.iter().enumerate() {
             rank[n] = r;
-            r += usize::from(is_digit(s));
+            r += usize::from(is_tube(s));
         }
         draw_lamps(sc, nx, f, true, |n, slot| {
             let mut on: Lit = [0.0; 11];
             if let Lamp::Tube { group, k, comma } = slot.lamp {
-                let k = if group == Group::Digits {
-                    slot_digit(t - rank[n] as f32 * stagger, k)
-                } else {
-                    k
-                };
+                let k = slot_digit(t - rank[n] as f32 * stagger, k, group.symbols().chars().count());
                 lit_of(Some(Lamp::Tube { group, k, comma }), 1.0, &mut on);
             }
             on
@@ -2606,19 +2596,25 @@ mod tests {
     }
 
     #[test]
-    fn slot_machine_runs_every_tube_through_all_digits() {
-        for tubes in 1..=9 {
-            let (stagger, end) = (slot_stagger(tubes), slot_duration(tubes));
-            assert!(end <= SLOT_MAX, "{tubes} tubes take {end}s");
-            for rank in 0..tubes {
-                let mut seen = [false; 10];
-                let mut t = 0.0;
-                while t < end {
-                    seen[slot_digit(t - rank as f32 * stagger, 7) as usize] = true;
-                    t += 1.0 / 120.0;
+    fn slot_machine_runs_every_tube_through_all_its_cathodes() {
+        // Digits, a letter tube of 11 (AM/PM), the units, the 4 of W-Z.
+        for n in [10, 11, 3, 4] {
+            for tubes in 1..=12 {
+                let (stagger, end) = (slot_stagger(tubes), slot_duration(tubes));
+                assert!(end <= SLOT_MAX, "{tubes} tubes take {end}s");
+                for rank in 0..tubes {
+                    let mut seen = [false; 11];
+                    let mut t = 0.0;
+                    while t < end {
+                        seen[slot_digit(t - rank as f32 * stagger, 2, n) as usize] = true;
+                        t += 1.0 / 120.0;
+                    }
+                    assert!(
+                        seen[..n].iter().all(|&s| s),
+                        "tube {rank} of {tubes} skipped a cathode of {n}"
+                    );
+                    assert_eq!(slot_digit(end - rank as f32 * stagger, 2, n), 2, "back to the time");
                 }
-                assert!(seen.iter().all(|&s| s), "tube {rank} of {tubes} skipped a digit");
-                assert_eq!(slot_digit(end - rank as f32 * stagger, 7), 7, "back to the time");
             }
         }
     }

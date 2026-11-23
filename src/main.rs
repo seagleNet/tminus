@@ -101,16 +101,34 @@ fn parse_cli() -> Result<(Cli, Config), ExitCode> {
     }
     // Parse once without the config: handles --help, finds --config/--no-config,
     // and means any error in the second parse must come from the config.
-    let cli = Cli::try_parse_from(&argv).unwrap_or_else(|e| {
+    let bail = |e: clap::Error| -> ! {
         // A bad option from a keybinding would otherwise fail silently.
         if e.use_stderr() && no_terminal() && !check_only() {
             let msg = e.to_string();
             report(msg.lines().next().unwrap_or_default().trim_start_matches("error: "));
         }
         e.exit()
-    });
+    };
+    // No DURATION is fine if the config says `clock = true`: parse as a clock
+    // for now, and keep the error for when the config doesn't.
+    let mut missing = None;
+    let cli = match Cli::try_parse_from(&argv) {
+        Ok(cli) => cli,
+        Err(e) if e.kind() == clap::error::ErrorKind::MissingRequiredArgument => {
+            let as_clock = argv.iter().cloned().chain(["--clock".into()]);
+            let Ok(cli) = Cli::try_parse_from(as_clock) else {
+                bail(e)
+            };
+            missing = Some(e);
+            cli
+        }
+        Err(e) => bail(e),
+    };
     // Subcommands (status, ctl) talk to a running timer; option defaults don't apply.
     if cli.no_config || cli.command.is_some() {
+        if let Some(e) = missing {
+            bail(e);
+        }
         return Ok((cli, Config::default()));
     }
     let Some((path, required)) = cli
@@ -119,21 +137,37 @@ fn parse_cli() -> Result<(Cli, Config), ExitCode> {
         .map(|p| (p, true))
         .or_else(|| config::default_path().map(|p| (p, false)))
     else {
+        if let Some(e) = missing {
+            bail(e);
+        }
         return Ok((cli, Config::default()));
     };
     let in_config = |e: &dyn std::fmt::Display| fail(&format!("in config {}: {e}", path.display()));
     let mut config = config::load(&path, &Cli::command(), required).map_err(|e| in_config(&e))?;
     if config.args.is_empty() {
+        if let Some(e) = missing {
+            bail(e);
+        }
         return Ok((cli, config));
     }
-    let from_config = std::mem::take(&mut config.args);
+    let mut from_config = std::mem::take(&mut config.args);
+    // The config's `clock = true` is a default: a countdown asked for on the
+    // command line wins over it instead of conflicting.
+    if !cli.durations.is_empty() || cli.until.is_some() || cli.demo {
+        from_config.retain(|a| a != "--clock");
+    }
     let merged = argv[..1]
         .iter()
         .cloned()
         .chain(from_config)
         .chain(argv[1..].iter().cloned());
-    let cli =
-        Cli::try_parse_from(merged).map_err(|e| in_config(&e.to_string().trim_start_matches("error: ").trim_end()))?;
+    let cli = match (Cli::try_parse_from(merged), missing) {
+        // Still no DURATION (nor a clock): the command line's error, not the config's.
+        (Ok(cli), Some(e)) if !cli.clock => bail(e),
+        (Err(_), Some(e)) => bail(e),
+        (Ok(cli), _) => cli,
+        (Err(e), None) => return Err(in_config(&e.to_string().trim_start_matches("error: ").trim_end())),
+    };
     Ok((cli, config))
 }
 
@@ -231,7 +265,8 @@ fn main() -> ExitCode {
         eprintln!("tminus: started as {n} (t- ctl list, t- ctl ... -n {n})");
     }
 
-    let result = if cli.headless && !cli.demo {
+    // Nothing to keep without a screen in --demo and --clock.
+    let result = if cli.headless && !cli.demo && !cli.clock {
         run_headless(&cli, app, server)
     } else {
         let prev_hook = std::panic::take_hook();
@@ -249,7 +284,7 @@ fn main() -> ExitCode {
     match result {
         // Closing a viewer is how it ends; the timer it showed runs on.
         Ok(true) => ExitCode::SUCCESS,
-        Ok(false) if cli.view.is_some() => ExitCode::SUCCESS,
+        Ok(false) if cli.view.is_some() || cli.clock => ExitCode::SUCCESS,
         Ok(false) => ExitCode::from(1),
         Err(e) => fail(&e.to_string()),
     }
@@ -325,13 +360,14 @@ fn print_out(bytes: &[u8]) -> ExitCode {
     }
 }
 
-/// The name `t- ctl -n` will reach this timer by (none in --demo). Every
+/// The name `t- ctl -n` will reach this timer by (none in --demo or --clock). Every
 /// timer has its own: an explicit --name that's taken is refused rather than
 /// shadowing the running timer. Unnamed ones are named after the preset
 /// (`t- @pomodoro` → `pomodoro`), else a title given on the command line,
 /// else the config's `name`, else at random (`eager-comet`); see `free_name`.
 fn timer_name(cli: &Cli, config_name: Option<&str>) -> Result<Option<String>, String> {
-    if cli.demo {
+    // A clock has nothing to control.
+    if cli.demo || cli.clock {
         return Ok(None);
     }
     if let Some(n) = &cli.name {
@@ -365,6 +401,15 @@ fn build_plan(
     presets: &HashMap<String, Vec<String>>,
     find_theme: &dyn Fn(&str) -> Result<usize, String>,
 ) -> Result<(Vec<Step>, Timer), String> {
+    if cli.clock {
+        let timer = clock::clock_timer();
+        let step = Step {
+            dur: timer.total,
+            label: None,
+            theme: None,
+        };
+        return Ok((vec![step], timer));
+    }
     if let Some(u) = &cli.until {
         // Carrying on after `t- ctl attach`, the state says where the target
         // is: `u` read again may name another day by now (`tomorrow 9:00`),

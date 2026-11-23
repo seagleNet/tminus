@@ -26,6 +26,16 @@ pub const KEYS: &[(&str, &str)] = &[
     ("q / esc", "quit"),
 ];
 
+/// Keys with `--clock` (the timer keys do nothing there).
+pub const CLOCK_KEYS: &[(&str, &str)] = &[
+    ("e / enter", "play another effect now"),
+    ("t", "next theme"),
+    ("s", "switch title between large and small"),
+    ("h / ?", "show / hide this list of keys (q and esc close it too)"),
+    ("d", "show / hide the debug panel (fps, timings, output, cpu, memory)"),
+    ("q / esc", "quit"),
+];
+
 /// Keys in `--demo` mode (keys not listed work as usual).
 pub const DEMO_KEYS: &[(&str, &str)] = &[
     ("← / →", "previous / next theme"),
@@ -66,6 +76,15 @@ pub enum StatusPos {
     Top,
     /// Bottom edge of the screen
     Bottom,
+}
+
+/// How `--clock` shows the hours.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, clap::ValueEnum)]
+pub enum ClockFormat {
+    #[value(name = "24h")]
+    H24,
+    #[value(name = "12h")]
+    H12,
 }
 
 /// Plain-text time shown in the status line.
@@ -115,7 +134,11 @@ and `xN` to repeat what came before:
   t- @pomodoro                     (built in: 4×25m work, 5m breaks, then 15m;
                                    your own presets go in the config file)
 
-KEYS:
+CLOCK: `t- --clock` shows the time of day instead, with the same effects, themes
+and fonts (--clock-format 12h, --hide-seconds, -d 1). With clock = true in the
+config, `t-` alone shows the clock and `t- 25m` still counts down.
+
+KEYS (with --clock only e, t, s, h, d and q):
   space / p    pause / resume
   e / enter    play another effect now
   n / b        next / previous segment of a sequence
@@ -151,8 +174,8 @@ pub struct Cli {
     /// How long to count down for. Several make a sequence (see below)
     #[arg(
         value_name = "DURATION",
-        required_unless_present_any = ["until", "list_effects", "list_themes", "demo"],
-        conflicts_with = "until",
+        required_unless_present_any = ["until", "clock", "list_effects", "list_themes", "demo"],
+        conflicts_with_all = ["until", "clock"],
         add = clap_complete::ArgValueCompleter::new(complete_duration)
     )]
     pub durations: Vec<String>,
@@ -161,6 +184,17 @@ pub struct Cli {
     /// 2026-12-24 or 2026-12-24 18:00 (24h, local time)
     #[arg(short, long, value_name = "TIME")]
     pub until: Option<String>,
+
+    /// Show the time of day instead of counting down (effects, themes and
+    /// fonts as usual; --hide-seconds leaves the seconds off)
+    #[arg(long, conflicts_with_all = ["until", "demo"], overrides_with = "no_clock")]
+    pub clock: bool,
+    #[arg(long, hide = true, overrides_with = "clock")]
+    pub no_clock: bool,
+
+    /// Hours of the --clock: 24h (17:05:09) or 12h (5:05:09 PM)
+    #[arg(long, value_enum, default_value_t = ClockFormat::H24, value_name = "FORMAT")]
+    pub clock_format: ClockFormat,
 
     /// Text shown under the clock (a segment's own label takes precedence)
     #[arg(short, long)]
@@ -319,13 +353,13 @@ pub struct Cli {
     #[arg(short, long, default_value_t = 0, value_name = "N", value_parser = clap::value_parser!(u8).range(0..=2))]
     pub decimals: u8,
 
-    /// Pad hours to two digits (01:30:00 instead of 1:30:00)
+    /// Pad hours to two digits (01:30:00 instead of 1:30:00; a 24h --clock always does)
     #[arg(long, overrides_with = "no_pad_hours")]
     pub pad_hours: bool,
     #[arg(long, hide = true, overrides_with = "pad_hours")]
     pub no_pad_hours: bool,
 
-    /// Leave the seconds off while an hour or more remains (H:MM)
+    /// Leave the seconds off while an hour or more remains (H:MM), and on the --clock
     #[arg(long, overrides_with = "no_hide_seconds")]
     pub hide_seconds: bool,
     #[arg(long, hide = true, overrides_with = "hide_seconds")]

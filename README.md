@@ -26,6 +26,8 @@ that replay every so often.
   own presets.
 - **Remote control**: watch and steer a timer from the Omarchy bar, Waybar or
   keybindings, or run it with no window at all.
+- **Clock** (`--clock`): the time of day as the big clock, with the same
+  effects, themes and fonts (24h, or `--clock-format 12h`).
 - **Nixie tubes** (`--font nixie`): neon wire digits in glass tubes, with glow,
   unlit cathodes and their own slot-machine effect (see [Nixie tubes](#nixie-tubes)).
 - Tenths/hundredths of a second, a progress bar, large or small titles, and
@@ -67,6 +69,9 @@ t- 25m                            # also: 90, 45s, 1h30m, "1h 5m 10s", 10:00, 1:
 t- 25m -t "deep work"             # with a title
 t- --until 17:30 -b               # count down to a time of day, with a progress bar
 t- --until "fri 17:00"            # also: "tomorrow 9:00", 2026-12-24, "2026-12-24 18:00"
+t- --clock                        # the time of day instead (--hide-seconds: 17:05; -d 1: 17:05:09.3)
+t- --clock --clock-format 12h -f nixie   # 5:05:09 PM in nixie tubes
+                                  #   (clock = true in the config: `t-` alone is a clock)
 t- 5m -d 2                        # show hundredths
 t- 10m --effect matrix,burn       # only these effects (or none)
 t- 10m --zero-effect burn         # a different effect at zero (also --intro-effect)
@@ -128,8 +133,9 @@ inspired by the IN-15; a long `--done-text` wraps onto several lines.
 | change the color | `--nixie-color theme` (the theme's colors), `theme-solid` (one color), `theme-heavy` (drifting) |
 | draw small tubes | `--small-tubes`: crisp octant wires without glass, in terminals that draw them |
 
-The `slotmachine` effect runs every tube through all ten digits, like a real
-nixie clock keeping its cathodes healthy. It's the only effect with nixie tubes
+The `slotmachine` effect runs every tube through all its cathodes (ten digits,
+or the letters of a `--clock-format 12h` AM/PM tube or a `--done-text`), like a
+real nixie clock keeping its cathodes healthy. It's the only effect with nixie tubes
 unless you pick others with `--effect`: they work and light the glass, but were
 made for the text fonts, and some (`matrix`, effects that fill the screen with
 symbols) look out of place over the tubes.

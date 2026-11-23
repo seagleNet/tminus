@@ -8,8 +8,8 @@ use rand::{RngExt, seq::IndexedRandom};
 
 use crate::{
     cli::{
-        Background, Cli, DEMO_KEYS, KEYS, StatusAlign, StatusPos, StatusTime, TitleSize, format_clock, format_coarse,
-        format_span, format_ticks, parse_duration,
+        Background, CLOCK_KEYS, Cli, ClockFormat, DEMO_KEYS, KEYS, StatusAlign, StatusPos, StatusTime, TitleSize,
+        format_clock, format_coarse, format_span, format_ticks, parse_duration,
     },
     clock::{Snapshot, Timer},
     control::json_str,
@@ -221,6 +221,9 @@ pub struct App<'a> {
     /// Showing a timer that runs in another process (`t- ctl attach`):
     /// its segment changes come from there (`sync`), not from `tick`.
     pub viewing: bool,
+    /// With `--clock`: the time of day, sampled with `left` (the timer runs
+    /// to a far-off whole minute, so its seconds tick over together).
+    wall: chrono::DateTime<chrono::Local>,
 }
 
 impl<'a> App<'a> {
@@ -257,6 +260,7 @@ impl<'a> App<'a> {
             demo,
             fx_end: (f64::NEG_INFINITY, Frame::new(0, 0)),
             viewing: false,
+            wall: chrono::Local::now(),
         };
         app.sample();
         app
@@ -286,6 +290,7 @@ impl<'a> App<'a> {
     fn sample(&mut self) {
         self.elapsed = self.timer.elapsed();
         self.left = self.timer.total.saturating_sub(self.elapsed);
+        self.wall = chrono::Local::now();
     }
 
     /// Advance time: sample the clock and handle the current segment reaching zero.
@@ -390,6 +395,8 @@ impl<'a> App<'a> {
             // q and Esc close the popup first; with no popup they quit.
             KeyCode::Char('q') | KeyCode::Esc if self.help => self.help = false,
             KeyCode::Char('q') | KeyCode::Esc => return true,
+            // A clock has no timer to pause, skip or change.
+            KeyCode::Char(' ' | 'p' | 'n' | 'b' | 'c' | '+' | '=' | '-' | '_' | 'r') if self.cli.clock => {}
             // While waiting between segments, these move on.
             KeyCode::Char(' ' | 'p' | 'n') | KeyCode::Enter if self.waiting() => {
                 self.next(now);
@@ -917,6 +924,9 @@ impl<'a> App<'a> {
 
     /// The text of the big clock: the time left, or --done-text once finished.
     fn clock_face(&self) -> String {
+        if self.cli.clock {
+            return self.time_of_day();
+        }
         if self.completed()
             && let Some(text) = &self.cli.done_text
         {
@@ -929,6 +939,26 @@ impl<'a> App<'a> {
         let secs = ticks / 10u64.pow(u32::from(self.cli.decimals));
         let hours = secs >= 3600 || self.timer.total.as_secs() >= 3600 && self.finished_at.is_none();
         format_ticks(ticks, self.cli.decimals, hours.then_some(self.hour_width()))
+    }
+
+    /// `--clock`'s face: 17:05:09, or 5:05:09 PM.
+    /// With --decimals, the seconds get fractions (rounded down, like the clock): 17:05:09.3.
+    fn time_of_day(&self) -> String {
+        let secs = if self.cli.hide_seconds {
+            String::new()
+        } else if self.cli.decimals > 0 {
+            let d = u32::from(self.cli.decimals);
+            let frac = self.wall.timestamp_subsec_nanos() / 10u32.pow(9 - d);
+            format!(":%S.{frac:0w$}", w = d as usize)
+        } else {
+            ":%S".to_string()
+        };
+        let fmt = match self.cli.clock_format {
+            ClockFormat::H24 => format!("%H:%M{secs}"),
+            ClockFormat::H12 if self.cli.pad_hours => format!("%I:%M{secs} %p"),
+            ClockFormat::H12 => format!("%-I:%M{secs} %p"),
+        };
+        self.wall.format(&fmt).to_string()
     }
 
     pub fn draw(&mut self, now: f64, rng: &mut impl rand::Rng) {
@@ -1159,8 +1189,8 @@ impl<'a> App<'a> {
         let theme = &self.themes[self.theme];
         let sw = self.frame.w;
         // One blank row between blocks: canvas, [bar], status.
-        let status_row = if self.cli.bar { y + 2 } else { y };
-        if self.cli.bar {
+        let status_row = if self.bar() { y + 2 } else { y };
+        if self.bar() {
             let bw = tw.max(20).min(sw - 4);
             let filled = (self.progress() * bw as f32).round() as i32;
             let bx = ox + (tw - bw) / 2;
@@ -1176,6 +1206,8 @@ impl<'a> App<'a> {
         }
 
         let time = match self.status_time {
+            // The clock says it already.
+            _ if self.cli.clock => None,
             StatusTime::Off => None,
             StatusTime::Now => Some(chrono::Local::now().format("%H:%M").to_string()),
             // After zero the overtime already says it all.
@@ -1421,7 +1453,13 @@ impl<'a> App<'a> {
 
     /// The keys the help popup lists.
     fn keys(&self) -> &'static [(&'static str, &'static str)] {
-        if self.demo.is_some() { DEMO_KEYS } else { KEYS }
+        if self.demo.is_some() {
+            DEMO_KEYS
+        } else if self.cli.clock {
+            CLOCK_KEYS
+        } else {
+            KEYS
+        }
     }
 
     /// `--demo`'s control line at the bottom: theme and effect with their
@@ -1483,7 +1521,12 @@ impl<'a> App<'a> {
     /// Its row is always reserved so the clock doesn't jump when it appears.
     fn footer_height(&self) -> i32 {
         let status = if self.cli.status_pos == StatusPos::Below { 2 } else { 0 };
-        i32::from(self.cli.bar) * 2 + status
+        i32::from(self.bar()) * 2 + status
+    }
+
+    /// Whether to show the progress bar (a clock has no progress).
+    fn bar(&self) -> bool {
+        self.cli.bar && !self.cli.clock
     }
 
     /// The nixie options.
@@ -1844,5 +1887,78 @@ mod tests {
         assert!(app.remote("next", 0.0).unwrap_err().contains("last segment"));
         assert!(app.remote("add soon", 0.0).unwrap_err().contains("needs a duration"));
         assert!(app.remote("dance", 0.0).unwrap_err().contains("unknown command"));
+    }
+
+    #[test]
+    fn clock_shows_the_time_of_day() {
+        use chrono::TimeZone;
+        let themes = crate::theme::builtin();
+        let face = |args: &[&str]| {
+            let cli = Cli::try_parse_from(args).unwrap();
+            let mut app = App::new(
+                &cli,
+                Pools {
+                    intro: vec![],
+                    replay: vec![],
+                    zero: vec![],
+                },
+                &themes,
+                0,
+                vec![Step {
+                    dur: Duration::from_secs(3600),
+                    label: None,
+                    theme: None,
+                }],
+                crate::clock::clock_timer(),
+            );
+            app.wall =
+                chrono::Local.with_ymd_and_hms(2026, 11, 23, 7, 5, 9).unwrap() + chrono::Duration::milliseconds(456);
+            // Timer keys do nothing to a clock.
+            let total = app.timer.total;
+            for c in [' ', '+', '-', 'r'] {
+                app.on_key(KeyCode::Char(c), KeyModifiers::NONE, 0.0);
+            }
+            assert!(!app.timer.paused());
+            assert_eq!(app.timer.total, total);
+            assert!(app.timer.synced());
+            app.clock_face()
+        };
+        assert_eq!(face(&["t-", "--clock"]), "07:05:09");
+        assert_eq!(face(&["t-", "--clock", "--hide-seconds"]), "07:05");
+        assert_eq!(face(&["t-", "--clock", "-d", "1"]), "07:05:09.4");
+        assert_eq!(
+            face(&["t-", "--clock", "-d", "2", "--clock-format", "12h"]),
+            "7:05:09.45 AM"
+        );
+        assert_eq!(face(&["t-", "--clock", "-d", "2", "--hide-seconds"]), "07:05");
+        assert_eq!(face(&["t-", "--clock", "--clock-format", "12h"]), "7:05:09 AM");
+        assert_eq!(
+            face(&[
+                "t-",
+                "--clock",
+                "--clock-format",
+                "12h",
+                "--pad-hours",
+                "--hide-seconds"
+            ]),
+            "07:05 AM"
+        );
+        // Both formats stay in the big default font.
+        assert!(font::shadow_supports("12:59:59.99 AM") && font::shadow_supports("1:00 PM"));
+        assert!(Cli::try_parse_from(["t-", "--clock", "5m"]).is_err());
+        assert!(Cli::try_parse_from(["t-", "--clock", "--until", "17:00"]).is_err());
+    }
+
+    #[test]
+    fn clock_timer_ticks_with_the_wall_clock() {
+        let timer = crate::clock::clock_timer();
+        let left = timer.total.saturating_sub(timer.elapsed());
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::SystemTime::UNIX_EPOCH)
+            .unwrap();
+        // Target is a whole minute: left + now lands on one (give or take the read gap).
+        let sum = (left + now).as_secs_f64();
+        let off = sum - (sum / 60.0).round() * 60.0;
+        assert!(off.abs() < 0.1, "{off}");
     }
 }

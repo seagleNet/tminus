@@ -182,6 +182,19 @@ impl Timer {
     }
 }
 
+/// The timer behind `--clock`: a wall-clock countdown to a whole UTC day a
+/// century away. Its seconds then tick over with the time of day, and the
+/// marks `--effect-align` ends effects on fall on whole minutes of it.
+pub fn clock_timer() -> Timer {
+    const DAY: u64 = 86_400;
+    let now = SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs();
+    let target = (now / DAY + 36_500) * DAY;
+    Timer::until(SystemTime::UNIX_EPOCH + Duration::from_secs(target))
+}
+
 /// Parse a `--until` target and return it as an absolute time. Accepts
 /// `17:30`, `17:30:15`, `tomorrow 9:00`, `today 18:00`, `fri 17:00`,
 /// `friday`, `2026-12-24`, `2026-12-24 18:00` and `2026-12-24T18:00`.
