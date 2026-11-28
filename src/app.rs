@@ -1956,9 +1956,11 @@ mod tests {
         let now = std::time::SystemTime::now()
             .duration_since(std::time::SystemTime::UNIX_EPOCH)
             .unwrap();
-        // Target is a whole minute: left + now lands on one (give or take the read gap).
-        let sum = (left + now).as_secs_f64();
-        let off = sum - (sum / 60.0).round() * 60.0;
+        // Target is a whole local day: left + now + the UTC offset lands on one
+        // (give or take the read gap).
+        let utc_offset = chrono::Local::now().offset().local_minus_utc();
+        let sum = (left + now).as_secs_f64() + f64::from(utc_offset);
+        let off = sum - (sum / 86_400.0).round() * 86_400.0;
         assert!(off.abs() < 0.1, "{off}");
     }
 }

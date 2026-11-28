@@ -182,16 +182,18 @@ impl Timer {
     }
 }
 
-/// The timer behind `--clock`: a wall-clock countdown to a whole UTC day a
-/// century away. Its seconds then tick over with the time of day, and the
-/// marks `--effect-align` ends effects on fall on whole minutes of it.
+/// The timer behind `--clock`: a wall-clock countdown to a whole local day a
+/// century away (at today's UTC offset). Its seconds then tick over with the
+/// time of day, and the marks `--effect-align` ends effects on fall on whole
+/// local minutes and hours (a DST change moves them by a whole hour).
 pub fn clock_timer() -> Timer {
     const DAY: u64 = 86_400;
     let now = SystemTime::now()
         .duration_since(SystemTime::UNIX_EPOCH)
         .unwrap_or_default()
         .as_secs();
-    let target = (now / DAY + 36_500) * DAY;
+    let offset = chrono::Local::now().offset().local_minus_utc();
+    let target = ((now / DAY + 36_500) * DAY).saturating_add_signed(-i64::from(offset));
     Timer::until(SystemTime::UNIX_EPOCH + Duration::from_secs(target))
 }
 

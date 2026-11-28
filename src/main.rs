@@ -164,9 +164,8 @@ fn parse_cli() -> Result<(Cli, Config), ExitCode> {
     let cli = match (Cli::try_parse_from(merged), missing) {
         // Still no DURATION (nor a clock): the command line's error, not the config's.
         (Ok(cli), Some(e)) if !cli.clock => bail(e),
-        (Err(_), Some(e)) => bail(e),
         (Ok(cli), _) => cli,
-        (Err(e), None) => return Err(in_config(&e.to_string().trim_start_matches("error: ").trim_end())),
+        (Err(e), _) => return Err(in_config(&e.to_string().trim_start_matches("error: ").trim_end())),
     };
     Ok((cli, config))
 }
