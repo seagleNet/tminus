@@ -228,7 +228,9 @@ pub struct App<'a> {
 
 impl<'a> App<'a> {
     pub fn new(cli: &'a Cli, pools: Pools, themes: &'a [Theme], theme: usize, plan: Vec<Step>, timer: Timer) -> Self {
-        let demo = cli.demo.then(|| Demo::new(&cli.effect, plan[0].dur));
+        let demo = cli
+            .demo
+            .then(|| Demo::new(&effects::resolve(&cli.effect, &effects::default_pool()), plan[0].dur));
         let mut app = App {
             cli,
             pools,

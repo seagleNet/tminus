@@ -204,24 +204,28 @@ pub struct Cli {
     #[arg(long, value_enum, default_value_t = TitleSize::Large, value_name = "SIZE")]
     pub title_size: TitleSize,
 
-    /// Effects to use, comma-separated, or none (see --list-effects)
-    /// [default: all but matrix-heavy, picked at random; slotmachine with --font nixie]
+    /// Effects to use, comma-separated, or none (see --list-effects); `all` is
+    /// all but matrix-heavy, `-NAME` takes one out (`all,-matrix`, or just `-matrix`)
+    /// [default: all, picked at random; slotmachine with --font nixie]
     // `Set` (not the default `Append`) so a command-line --effect replaces the config's list.
     // The names are left out of --help (all 39, three times); --list-effects has them,
     // and shell completion still offers them.
-    #[arg(short, long, value_enum, value_delimiter = ',', value_name = "NAMES", action = clap::ArgAction::Set,
-          hide_possible_values = true)]
-    pub effect: Vec<effects::Kind>,
+    #[arg(short, long, value_parser = effects::PickParser, value_delimiter = ',', value_name = "NAMES",
+          action = clap::ArgAction::Set, allow_hyphen_values = true, hide_possible_values = true,
+          add = clap_complete::ArgValueCompleter::new(complete_effect))]
+    pub effect: Vec<effects::Pick>,
 
     /// Effects for when the timer starts (see --list-effects) [default: as --effect]
-    #[arg(long, value_enum, value_delimiter = ',', value_name = "NAMES", action = clap::ArgAction::Set,
-          hide_possible_values = true)]
-    pub intro_effect: Vec<effects::Kind>,
+    #[arg(long, value_parser = effects::PickParser, value_delimiter = ',', value_name = "NAMES",
+          action = clap::ArgAction::Set, allow_hyphen_values = true, hide_possible_values = true,
+          add = clap_complete::ArgValueCompleter::new(complete_effect))]
+    pub intro_effect: Vec<effects::Pick>,
 
     /// Effects at zero and when a sequence moves on (see --list-effects) [default: as --effect]
-    #[arg(long, value_enum, value_delimiter = ',', value_name = "NAMES", action = clap::ArgAction::Set,
-          hide_possible_values = true)]
-    pub zero_effect: Vec<effects::Kind>,
+    #[arg(long, value_parser = effects::PickParser, value_delimiter = ',', value_name = "NAMES",
+          action = clap::ArgAction::Set, allow_hyphen_values = true, hide_possible_values = true,
+          add = clap_complete::ArgValueCompleter::new(complete_effect))]
+    pub zero_effect: Vec<effects::Pick>,
 
     /// Time effects to finish exactly as the clock reaches a multiple of SECS,
     /// e.g. 10 → on :50, :40, ...; 30 → on :30 and :00. --every is then rounded
@@ -587,6 +591,28 @@ fn timer_candidates() -> Vec<clap_complete::CompletionCandidate> {
         .collect()
 }
 
+/// Candidates for one item of an `--effect` list (the engine splits at the
+/// commas): the effect names and `all`, or after a `-` the names to take out.
+fn complete_effect(current: &std::ffi::OsStr) -> Vec<clap_complete::CompletionCandidate> {
+    use clap::builder::TypedValueParser;
+    let current = current.to_string_lossy();
+    let (sign, typed) = current.strip_prefix('-').map_or(("", &*current), |t| ("-", t));
+    let mut names = effects::PickParser
+        .possible_values()
+        .into_iter()
+        .flatten()
+        .collect::<Vec<_>>();
+    if !sign.is_empty() {
+        // Only effects can be taken out.
+        names.retain(|v| !matches!(v.get_name(), "all" | "none"));
+    }
+    names
+        .into_iter()
+        .filter(|v| v.get_name().starts_with(typed))
+        .map(|v| clap_complete::CompletionCandidate::new(format!("{sign}{}", v.get_name())).help(v.get_help().cloned()))
+        .collect()
+}
+
 /// Shell completion for a sequence token: presets after a leading `@`
 /// (`@pomodoro`), themes after an `@` that follows a duration (`25m:work@nord`).
 /// Durations and labels are free text, so they get nothing.
@@ -788,6 +814,14 @@ mod tests {
         // Options after several durations, and comma-separated lists.
         assert!(complete("25m 5m --ef").contains(&"--effect".to_string()));
         assert_eq!(complete("--effect rain,bu"), ["rain,burn", "rain,bubbles"]);
+        assert_eq!(complete("--effect rain,-matrix,al"), ["rain,-matrix,all"]);
+        assert_eq!(complete("--effect all,-matrix-"), ["all,-matrix-heavy"]);
+        assert_eq!(complete("--effect -bu"), ["-burn", "-bubbles"]);
+        assert_eq!(
+            complete("--zero-effect=-no"),
+            Vec::<String>::new(),
+            "none isn't taken out"
+        );
         // Hidden opposite flags aren't offered.
         assert!(!complete("--no-").contains(&"--no-bar".to_string()));
         assert!(complete("--no-").contains(&"--no-bell".to_string()));
@@ -885,8 +919,43 @@ mod tests {
         ])
         .unwrap();
         assert_eq!(cli.theme.as_deref(), Some("gruvbox"));
-        assert_eq!(cli.effect, [effects::Kind::Rain]);
+        assert_eq!(cli.effect, [effects::Pick::Add(effects::Kind::Rain)]);
         assert_eq!(cli.decimals, 2);
+    }
+
+    #[test]
+    fn effect_lists_take_all_and_removals() {
+        use effects::{Kind, default_pool, resolve};
+        let parse = |args: &[&str]| {
+            let cli = Cli::try_parse_from([&["t-", "5m"], args].concat()).unwrap();
+            resolve(&cli.effect, &default_pool())
+        };
+        assert_eq!(parse(&[]), []);
+        assert_eq!(parse(&["-e", "all"]), default_pool());
+        let without = |out: &[Kind]| {
+            default_pool()
+                .into_iter()
+                .filter(|k| !out.contains(k))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            parse(&["-e", "all,-matrix,-burn"]),
+            without(&[Kind::Matrix, Kind::Burn])
+        );
+        assert_eq!(parse(&["-e", "-matrix"]), without(&[Kind::Matrix]));
+        assert_eq!(
+            parse(&["--effect=-matrix,matrix-heavy"]),
+            [without(&[Kind::Matrix]), vec![Kind::MatrixHeavy]].concat()
+        );
+        assert_eq!(parse(&["-e", "rain,burn,-rain"]), [Kind::Burn]);
+        assert_eq!(
+            parse(&["-e", "rain,-rain"]),
+            [Kind::Off],
+            "nothing left is none, not the default"
+        );
+        assert!(Cli::try_parse_from(["t-", "5m", "-e", "-nope"]).is_err());
+        assert!(Cli::try_parse_from(["t-", "5m", "-e", "-none"]).is_err());
+        assert!(Cli::try_parse_from(["t-", "5m", "--zero-effect", "all,-rain"]).is_ok());
     }
 
     #[test]

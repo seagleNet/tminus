@@ -74,6 +74,7 @@ t- --clock --clock-format 12h -f nixie   # 5:05:09 PM in nixie tubes
                                   #   (clock = true in the config: `t-` alone is a clock)
 t- 5m -d 2                        # show hundredths
 t- 10m --effect matrix,burn       # only these effects (or none)
+t- 10m --effect all,-matrix       # all but these (or just -matrix; `all` leaves out matrix-heavy)
 t- 10m --zero-effect burn         # a different effect at zero (also --intro-effect)
 t- 25m --effect-align 30          # effects finish exactly as the clock hits :30 or :00
                                   #   (--every is rounded up to a multiple of it)
@@ -136,7 +137,8 @@ inspired by the IN-15; a long `--done-text` wraps onto several lines.
 The `slotmachine` effect runs every tube through all its cathodes (ten digits,
 or the letters of a `--clock-format 12h` AM/PM tube or a `--done-text`), like a
 real nixie clock keeping its cathodes healthy. It's the only effect with nixie tubes
-unless you pick others with `--effect`: they work and light the glass, but were
+unless you pick others with `--effect` (`--effect all`, or
+`all,-matrix`): they work and light the glass, but were
 made for the text fonts, and some (`matrix`, effects that fill the screen with
 symbols) look out of place over the tubes.
 

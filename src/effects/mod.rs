@@ -107,6 +107,87 @@ pub fn default_pool() -> Vec<Kind> {
         .collect()
 }
 
+/// One item of an `--effect` list: an effect, `all` (the default pool, so
+/// all but matrix-heavy), or `-name` to take one out again.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Pick {
+    All,
+    Add(Kind),
+    Remove(Kind),
+}
+
+/// Parses a `Pick`; completion offers the effect names and `all`.
+#[derive(Clone)]
+pub struct PickParser;
+
+impl clap::builder::TypedValueParser for PickParser {
+    type Value = Pick;
+
+    fn parse_ref(
+        &self,
+        cmd: &clap::Command,
+        arg: Option<&clap::Arg>,
+        value: &std::ffi::OsStr,
+    ) -> Result<Pick, clap::Error> {
+        if value == "all" {
+            return Ok(Pick::All);
+        }
+        let (remove, name) = match value.to_str().and_then(|s| s.strip_prefix('-')) {
+            Some(name) => (true, std::ffi::OsStr::new(name)),
+            None => (false, value),
+        };
+        let parser = clap::builder::EnumValueParser::<Kind>::new();
+        // On a typo, report the value as typed (`-nope`, not `nope`).
+        let kind = parser
+            .parse_ref(cmd, arg, name)
+            .map_err(|_| parser.parse_ref(cmd, arg, value).unwrap_err())?;
+        match (remove, kind) {
+            // `-none` would quietly mean all effects.
+            (true, Kind::Off) => Err(parser.parse_ref(cmd, arg, value).unwrap_err()),
+            (true, _) => Ok(Pick::Remove(kind)),
+            (false, _) => Ok(Pick::Add(kind)),
+        }
+    }
+
+    fn possible_values(&self) -> Option<Box<dyn Iterator<Item = clap::builder::PossibleValue> + '_>> {
+        use clap::ValueEnum;
+        let all = clap::builder::PossibleValue::new("all").help("All but matrix-heavy (take some out with -name)");
+        Some(Box::new(
+            Kind::value_variants()
+                .iter()
+                .filter_map(ValueEnum::to_possible_value)
+                .chain([all]),
+        ))
+    }
+}
+
+/// The effects an `--effect` list names, in order: `all` adds the default
+/// pool, `-name` removes one; a list starting with a removal starts from
+/// `base`. Empty when nothing was given (the caller's default), `none` when
+/// the removals leave nothing.
+pub fn resolve(picks: &[Pick], base: &[Kind]) -> Vec<Kind> {
+    let mut out: Vec<Kind> = vec![];
+    let add = |out: &mut Vec<Kind>, k: Kind| {
+        if !out.contains(&k) {
+            out.push(k);
+        }
+    };
+    if matches!(picks.first(), Some(Pick::Remove(_))) {
+        out = base.to_vec();
+    }
+    for &p in picks {
+        match p {
+            Pick::All => default_pool().into_iter().for_each(|k| add(&mut out, k)),
+            Pick::Add(k) => add(&mut out, k),
+            Pick::Remove(k) => out.retain(|&x| x != k),
+        }
+    }
+    if out.is_empty() && !picks.is_empty() {
+        out.push(Kind::Off);
+    }
+    out
+}
+
 /// The effects to pick from given a user's choice: all (but matrix-heavy)
 /// when nothing was chosen, none when `none` is among them.
 pub fn pool(chosen: &[Kind]) -> Vec<Kind> {

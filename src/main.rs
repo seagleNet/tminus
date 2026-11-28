@@ -293,15 +293,20 @@ fn main() -> ExitCode {
 /// back to --effect when not given; that defaults to all effects, or with
 /// nixie tubes to their own `slotmachine`.
 fn effect_pools(cli: &Cli) -> effects::Pools {
-    let effect: &[effects::Kind] = if cli.effect.is_empty() && cli.font == crate::font::FontKind::Nixie {
-        &[effects::Kind::Slotmachine]
-    } else {
-        &cli.effect
+    let all = effects::default_pool();
+    let mut effect = effects::resolve(&cli.effect, &all);
+    if effect.is_empty() && cli.font == crate::font::FontKind::Nixie {
+        effect = vec![effects::Kind::Slotmachine];
+    }
+    // `--zero-effect -burn` takes burn out of the --effect list.
+    let base = if effect.is_empty() { &all } else { &effect };
+    let pool_or_default = |chosen: &[effects::Pick]| {
+        let chosen = effects::resolve(chosen, base);
+        effects::pool(if chosen.is_empty() { &effect } else { &chosen })
     };
-    let pool_or_default = |chosen: &[effects::Kind]| effects::pool(if chosen.is_empty() { effect } else { chosen });
     effects::Pools {
         intro: pool_or_default(&cli.intro_effect),
-        replay: effects::pool(effect),
+        replay: effects::pool(&effect),
         zero: pool_or_default(&cli.zero_effect),
     }
 }
@@ -752,6 +757,15 @@ mod tests {
             [Kind::Burn]
         );
         assert!(pools(&["t-", "5m"]).replay.len() > 30);
+        assert!(pools(&["t-", "5m", "--font", "nixie", "-e", "all"]).replay.len() > 30);
+        // Intro/zero removals start from --effect (or its default).
+        assert_eq!(
+            pools(&["t-", "5m", "-e", "rain,burn", "--zero-effect", "-burn"]).zero,
+            [Kind::Rain]
+        );
+        let zero = pools(&["t-", "5m", "--font", "nixie", "--zero-effect", "-slotmachine"]).zero;
+        assert!(zero.is_empty(), "nothing left: none");
+        assert!(pools(&["t-", "5m", "--zero-effect", "-burn"]).zero.len() > 30);
     }
 
     #[test]
