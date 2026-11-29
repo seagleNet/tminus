@@ -9,6 +9,15 @@ use crate::{
 /// How long a digit scrambles after it changes.
 pub const TICK_FX: f64 = 0.28;
 
+/// Steps in the done-text's pulse, from dim to bright (`Scene::tint`).
+pub const PULSE_LEVELS: f32 = 16.0;
+
+/// The done-text's pulse, 0 (dim) to 1 (bright), for the big text and the
+/// status line alike. In steps, so the nixie tube cache sees the same colors again.
+pub fn done_pulse(now: f64) -> f32 {
+    ((0.5 + 0.5 * wave(now, 5.0)) * PULSE_LEVELS).round() / PULSE_LEVELS
+}
+
 /// `sin(now * rate)` for an absolute time, keeping precision on long runs.
 pub fn wave(now: f64, rate: f64) -> f32 {
     (now * rate).rem_euclid(std::f64::consts::TAU).sin() as f32
@@ -168,7 +177,7 @@ impl Scene<'_> {
             // Dimmed and gently pulsing, but still easy to read.
             col = col.scale(0.7 + 0.1 * wave(self.now, 2.5));
         } else if self.done {
-            let k = 0.5 + 0.5 * wave(self.now, 5.0);
+            let k = done_pulse(self.now);
             col = if self.t.nixie_look.is_some() {
                 // Tubes flare in their own color rather than fade to the flash color.
                 col.scale(0.75 + 0.5 * k)

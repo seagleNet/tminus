@@ -15,7 +15,7 @@ use crate::{
     control::json_str,
     effects::{self, Moment, Pools},
     font, nixie,
-    scene::{Scene, Target, wave},
+    scene::{Scene, Target, done_pulse},
     term::{Frame, str_width},
     theme::{Rgb, Theme},
 };
@@ -26,6 +26,9 @@ const ALIGN_LEAD: f64 = 5.7;
 
 /// Seconds the background keeps flashing after zero (or a segment change).
 const DONE_FLASH_FOR: f64 = 3.0;
+/// Frame interval for the done-text's pulse (`Scene::tint`) after the flash:
+/// smooth, at half the CPU of 60 fps, which it would cost for all the overtime.
+const PULSE_FRAME: Duration = Duration::from_millis(33);
 /// The debug panel's graph column: the graph, a space and its largest value.
 const GRAPH_W: i32 = crate::debug::HISTORY as i32 + 1 + 9;
 
@@ -560,7 +563,11 @@ impl<'a> App<'a> {
 
     /// How long an idle frame may sleep: until the shown second changes, capped
     /// at `max`, and not past a scheduled effect (`IDLE_FRAME` then, as before).
+    /// The done-text keeps pulsing: `PULSE_FRAME`.
     pub fn idle_wait(&self, now: f64, max: Duration, short: Duration) -> Duration {
+        if self.finished_at.is_some() {
+            return PULSE_FRAME;
+        }
         if self.pending.is_some() || self.next_mark.is_some() || self.next_effect_at - now < max.as_secs_f64() {
             return short;
         }
@@ -1319,7 +1326,7 @@ impl<'a> App<'a> {
             StatusTime::Left => Some(format!("{} left", self.clock_text(self.left_secs()))),
         };
         let col = if self.finished_at.is_some() {
-            theme.flash.lerp(theme.dim, 0.5 + 0.5 * wave(now, 5.0))
+            theme.dim.lerp(theme.flash, done_pulse(now))
         } else {
             theme.dim
         };

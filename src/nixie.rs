@@ -637,7 +637,8 @@ pub struct Field {
     /// Pixels a cell is wide (`Style::per_cell`): 2 for octants.
     m: usize,
     /// The cells each slot was last drawn as, and what from (see
-    /// `draw_lamps`), by the layout's row, the slot and whether it's lit.
+    /// `draw_lamps`), by the layout's row, the slot and whether it's lit:
+    /// up to `CACHE_PER_TUBE` each, least recently used first.
     cache: RefCell<Vec<(Place, Drawn)>>,
     /// The cells each tube was last lit as under an effect, and what from
     /// (see `light_cached`), by the layout's row and the tube's position.
@@ -1831,9 +1832,14 @@ fn draw_lamps(sc: &Scene, nx: &Layout, f: &mut Frame, colon_lit: bool, on: impl 
         };
         // Lit and unlit (under an effect, drawn each frame then) apart.
         let place = (nx.dy, n, colon_lit || on.iter().any(|&v| v > 0.0));
-        let at = cache.iter().position(|(at, _)| *at == place);
-        if let Some((_, (_, cells))) = at.map(|i| &cache[i]).filter(|(_, (k, _))| cached && *k == key) {
-            put(f, cells);
+        let hit = cached
+            .then(|| cache.iter().position(|(at, (k, _))| *at == place && *k == key))
+            .flatten();
+        if let Some(i) = hit {
+            // Most recently used last.
+            let entry = cache.remove(i);
+            put(f, &entry.1.1);
+            cache.push(entry);
             CACHE_COUNTS.set((CACHE_COUNTS.get().0 + 1, CACHE_COUNTS.get().1));
             continue;
         }
@@ -1856,10 +1862,12 @@ fn draw_lamps(sc: &Scene, nx: &Layout, f: &mut Frame, colon_lit: bool, on: impl 
         };
         put(f, &cells);
         if cached {
-            match at {
-                Some(i) => cache[i].1 = (key, cells),
-                None => cache.push((place, (key, cells))),
+            if cache.iter().filter(|(at, _)| *at == place).count() >= CACHE_PER_TUBE
+                && let Some(i) = cache.iter().position(|(at, _)| *at == place)
+            {
+                cache.remove(i);
             }
+            cache.push((place, (key, cells)));
         }
     }
 }
@@ -2001,6 +2009,10 @@ fn octant(mut bits: usize) -> char {
     }
     OCTANTS[bits]
 }
+
+/// Cached drawings kept per tube: every level of the done-text's pulse
+/// (`scene::PULSE_LEVELS`), so it's drawn once per level, not each frame.
+const CACHE_PER_TUBE: usize = crate::scene::PULSE_LEVELS as usize + 3;
 
 /// Where a cached tube is: the layout's row, the slot, and whether it's lit.
 type Place = (usize, usize, bool);
