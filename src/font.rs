@@ -307,6 +307,23 @@ pub fn stack(top: &Glyphs, gap: usize, bottom: &Glyphs) -> (Glyphs, usize) {
     )
 }
 
+/// Base letters of U+00C0..=U+017F (Latin-1 Supplement and Latin
+/// Extended-A, which Unicode lays out by base letter); `_`: none (Æ, ß, Œ).
+const BASES: &[u8; 192] = b"AAAAAA_CEEEEIIIIDNOOOOO_OUUUUY__aaaaaa_ceeeeiiiidnooooo_ouuuuy_y\
+AaAaAaCcCcCcCcDdDdEeEeEeEeEeGgGgGgGgHhHhIiIiIiIiIi__JjKk_LlLlLlLlLlNnNnNnn__OoOoOo__RrRrRrSsSsSsSsTtTtTtUuUuUuUuUuUuWwYyYZzZzZzs";
+
+/// `text` with accented letters as their base letter (`café` → `cafe`),
+/// for the big fonts, which have no accents. One char for one, so cell
+/// owners still match the text's characters.
+pub fn fold(text: &str) -> String {
+    text.chars()
+        .map(|c| match BASES.get((c as usize).wrapping_sub(0xC0)) {
+            Some(&b) if b != b'_' => char::from(b),
+            _ => c,
+        })
+        .collect()
+}
+
 /// Render `text` with `kind`, falling back to smaller fonts if it won't fit
 /// in `max_w` x `max_h`.
 /// With `scale`, the block font is used at exactly that size if it fits.
@@ -320,7 +337,9 @@ pub fn render(
     wrap: bool,
 ) -> Glyphs {
     let fits = |g: &Glyphs| g.w <= max_w && g.h <= max_h;
-    if let Some(s) = scale {
+    // Plain text shows the accents; the big fonts get the base letters.
+    let (plain_text, text) = (text, &fold(text));
+    if let Some(s) = scale.filter(|_| block_supports(text)) {
         let g = block(text, s);
         if fits(&g) {
             return g;
@@ -336,18 +355,18 @@ pub fn render(
         k => k,
     };
     let kind = match kind {
+        FontKind::Shadow | FontKind::Auto | FontKind::Block if !block_supports(text) => FontKind::Plain,
         FontKind::Shadow | FontKind::Auto if !shadow_supports(text) => FontKind::Block,
-        FontKind::Block if !block_supports(text) => FontKind::Plain,
         k => k,
     };
     match kind {
-        FontKind::Plain => plain(text),
+        FontKind::Plain => plain(plain_text),
         FontKind::Shadow => {
             let g = shadow(text);
             if fits(&g) {
                 g
             } else {
-                render(text, FontKind::Auto, max_w, max_h, None, nixie, wrap)
+                render(plain_text, FontKind::Auto, max_w, max_h, None, nixie, wrap)
             }
         }
         FontKind::Block => {
@@ -357,7 +376,7 @@ pub fn render(
                 s += 1;
             }
             let g = block(text, s);
-            if fits(&g) { g } else { plain(text) }
+            if fits(&g) { g } else { plain(plain_text) }
         }
         FontKind::Auto | FontKind::Nixie => {
             let g = shadow(text);
@@ -365,7 +384,7 @@ pub fn render(
                 return g;
             }
             let g = block(text, 1);
-            if fits(&g) { g } else { plain(text) }
+            if fits(&g) { g } else { plain(plain_text) }
         }
     }
 }

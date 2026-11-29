@@ -714,7 +714,8 @@ impl Field {
         CACHE.with_borrow_mut(|c| {
             if let Some(f) = c
                 .iter()
-                .find(|f| f.w == tube_w * m && f.h == rows * 2 * m && f.tip == tip)
+                // `m` too: 7-cell tubes in octants are as many pixels as 14-cell ones in half blocks.
+                .find(|f| f.m == m && f.w == tube_w * m && f.h == rows * 2 * m && f.tip == tip)
             {
                 return f.clone();
             }
@@ -825,8 +826,7 @@ impl Field {
             (py as f32 + 0.5) / self.s - self.v0,
         );
         if sep == Separator::Dot {
-            let q = (p.0.abs() - DOT_HALF, (p.1 - DOT_Y).abs() - DOT_HALF);
-            return q.0.max(0.0).hypot(q.1.max(0.0)) + q.0.max(q.1).min(0.0);
+            return rounded_rect(p, (0.0, DOT_Y), (DOT_HALF, DOT_HALF), 0.0);
         }
         DOTS.iter()
             .map(|&y| p.0.hypot(p.1 - y) - DOT_R)
@@ -1282,11 +1282,23 @@ fn glowed(col: [f32; 3], before: [f32; 3]) -> bool {
 /// lit cathode is), and as a reflection streak by `streak`.
 fn glass_shade(col: [f32; 3], sd: f32, px: f32, near: f32, streak: f32, c: Colors, glow: f32) -> [f32; 3] {
     let col = if sd < 0.0 { mix(col, c.glass, 0.08) } else { col };
-    // At least a pixel, and thicker on big tubes (small fonts) so it stays visible.
-    let rim = cover(sd.abs(), (px * 0.9).max(0.025), px);
+    let rim = rim(sd, px);
     let col = mix(col, c.glass, rim * 0.8);
-    let k = glow * (rim * near * 1.6 + streak * 0.35);
+    let k = rim_light(glow, rim, near, streak);
     mix(col, c.hot.lerp(c.glow, 0.4), k.min(1.0))
+}
+
+/// How much of the glass outline a pixel `sd` from it covers: at least a
+/// pixel, and thicker on big tubes (small fonts) so it stays visible.
+fn rim(sd: f32, px: f32) -> f32 {
+    cover(sd.abs(), (px * 0.9).max(0.025), px)
+}
+
+/// How strongly a lamp lights the glass: on the rim by `near` (how close the
+/// light is), and on the reflection streak. Shared by the tubes at rest and
+/// under an effect, which must end on the same look.
+fn rim_light(lamp: f32, rim: f32, near: f32, streak: f32) -> f32 {
+    lamp * (rim * near * 1.6 + streak * 0.35)
 }
 
 /// Where a separator pixel is: distance to its dots, the glass of the dot's
@@ -1690,8 +1702,12 @@ fn light(sc: &Scene, nx: &Layout, slot: &Slot, cells: &[CellAt], p: &Played, f: 
         }
         let mut before = p.shown[j].unwrap_or(sc.rest);
         if style.glass {
-            let rim = cover(field.glass[at].abs(), (px * 0.9).max(0.025), px);
-            let k = lamp * (rim * near[j][0].min(1.0) * 1.6 + field.streak[at] * 0.35 * given);
+            let k = rim_light(
+                lamp,
+                rim(field.glass[at], px),
+                near[j][0].min(1.0),
+                field.streak[at] * given,
+            );
             before = before.lerp(shine, k.min(1.0));
         }
         let k = strength * field.edge[at];
@@ -1890,17 +1906,7 @@ fn half_cells(
                     }
                 }
             };
-            cells.push(match (pixel(0), pixel(1)) {
-                (Some(t), b) => Some(Cell {
-                    ch: '▀', fg: t, bg: b
-                }),
-                (None, Some(b)) => Some(Cell {
-                    ch: '▄',
-                    fg: b,
-                    bg: None,
-                }),
-                (None, None) => None,
-            });
+            cells.push(encode(pixel(0), pixel(1)));
         }
     }
     cells
@@ -2761,6 +2767,11 @@ mod tests {
         assert_eq!(g.nixie.as_ref().expect("nixie layout").field.m, 2);
         let big = glyphs("00:14", 200, 60, style, false).expect("fits");
         assert_eq!(big.nixie.expect("nixie layout").field.m, 1);
+        // Same pixel size, other pixels per cell: not the same field.
+        let fine = Field::get(7, tube_rows(7), false, 2);
+        let half = Field::get(14, tube_rows(14), false, 1);
+        assert_eq!((fine.w, fine.h), (half.w, half.h));
+        assert_eq!((fine.m, half.m), (2, 1));
         // A title fits a 66-column window in small tubes.
         assert!(title("deep work", 62, style).is_some(), "the title fits in small tubes");
         assert!(

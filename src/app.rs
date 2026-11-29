@@ -362,9 +362,7 @@ impl<'a> App<'a> {
         self.finished_at = None;
         self.theme = self.plan[self.seg].theme.unwrap_or(self.base_theme);
         end_effect(&mut self.effect, &mut self.fx_end.0, now);
-        self.pending = None;
-        self.next_mark = None;
-        self.next_effect_at = now;
+        self.reschedule(now);
         self.next_moment = Moment::Zero;
         self.sample();
     }
@@ -382,11 +380,9 @@ impl<'a> App<'a> {
     }
 
     fn restart(&mut self, now: f64) {
-        self.pending = None;
-        self.next_mark = None;
+        self.reschedule(now);
         self.timer = Timer::new(self.timer.total);
         self.finished_at = None;
-        self.next_effect_at = now;
         self.next_moment = Moment::Intro;
         self.sample();
     }
@@ -421,6 +417,15 @@ impl<'a> App<'a> {
         if self.demo.is_some() && !self.help && self.on_demo_key(code, now) {
             return false;
         }
+        // Keys that change the timer do what the same remote command does
+        // (a clock has no timer to change).
+        if !self.cli.clock
+            && let Some(line) = self.remote_line_for(code)
+        {
+            // `n` on the last segment: nothing to do.
+            let _ = self.command(line, now);
+            return false;
+        }
         match code {
             KeyCode::Char('c') if mods.contains(KeyModifiers::CONTROL) => return true,
             KeyCode::Char('h' | '?') => self.help = !self.help,
@@ -435,17 +440,8 @@ impl<'a> App<'a> {
             // q and Esc close the popup first; with no popup they quit.
             KeyCode::Char('q') | KeyCode::Esc if self.help => self.help = false,
             KeyCode::Char('q') | KeyCode::Esc => return true,
-            // A clock has no timer to pause, skip or change.
-            KeyCode::Char(' ' | 'p' | 'n' | 'b' | 'c' | '+' | '=' | '-' | '_' | 'r') if self.cli.clock => {}
-            // While waiting between segments, these move on.
-            KeyCode::Char(' ' | 'p' | 'n') | KeyCode::Enter if self.waiting() => {
-                self.next(now);
-            }
-            KeyCode::Char(' ' | 'p') => self.set_paused(!self.timer.paused()),
-            KeyCode::Char('n') => {
-                self.next(now);
-            }
-            KeyCode::Char('b') => self.back(now),
+            // A clock has no time left to show.
+            KeyCode::Char('c') if self.cli.clock => {}
             KeyCode::Char('e') | KeyCode::Enter => self.effect_now(now),
             KeyCode::Char('t') => {
                 self.base_theme = (self.theme + 1) % self.themes.len();
@@ -453,9 +449,6 @@ impl<'a> App<'a> {
             }
             KeyCode::Char('s') => self.title_large = !self.title_large,
             KeyCode::Char('c') => self.status_time = self.status_time.next(),
-            KeyCode::Char('+' | '=') => self.add(Duration::from_secs(60)),
-            KeyCode::Char('-' | '_') => self.sub(Duration::from_secs(60)),
-            KeyCode::Char('r') => self.restart(now),
             _ => {}
         }
         false
@@ -506,6 +499,11 @@ impl<'a> App<'a> {
     /// Run a command from `t- ctl` (see `control`).
     pub fn remote(&mut self, line: &str, now: f64) -> Result<Reply, String> {
         crate::debug::event(format!("remote {line:?}"));
+        self.command(line, now)
+    }
+
+    /// Run a remote-control command line, from `remote` or a key.
+    fn command(&mut self, line: &str, now: f64) -> Result<Reply, String> {
         let mut words = line.split_whitespace();
         let cmd = words.next().unwrap_or_default();
         let arg = words.collect::<Vec<_>>().join(" ");
@@ -797,9 +795,9 @@ impl<'a> App<'a> {
         Ok(())
     }
 
-    /// In a viewer, the remote-control line a key stands for: the keys that
-    /// change the timer, which belongs to another process. Effects, theme,
-    /// title size, help and quitting stay with the viewer.
+    /// The remote-control line a key stands for: the keys that change the
+    /// timer (in a viewer, sent to the timer it shows). Effects, theme,
+    /// title size, help and quitting stay with this window.
     pub fn remote_line_for(&self, code: KeyCode) -> Option<&'static str> {
         match code {
             KeyCode::Char(' ' | 'p') => Some("toggle"),
@@ -1078,13 +1076,13 @@ impl<'a> App<'a> {
                     _ => f32::INFINITY,
                 };
                 let kind = self.effect_choices(cap).choose(rng).copied();
+                let seed: u64 = cli.effect_seed.unwrap_or_else(|| rng.random());
                 self.next_moment = Moment::Replay;
+                self.last_effect = kind.or(self.last_effect);
                 match (kind, aligned) {
                     (Some(kind), Some(unit)) => {
                         // Measure it, then end it on the mark (or, starting a
                         // rhythm, on the latest round number it can reach).
-                        self.last_effect = Some(kind);
-                        let seed: u64 = cli.effect_seed.unwrap_or_else(|| rng.random());
                         let dur = f64::from(effects::measure(kind, &sc, seed));
                         let unit = unit as f64;
                         let end_left = self.next_mark.unwrap_or(((left - dur) / unit).floor() * unit);
@@ -1099,8 +1097,6 @@ impl<'a> App<'a> {
                         }
                     }
                     (Some(kind), None) => {
-                        self.last_effect = Some(kind);
-                        let seed: u64 = cli.effect_seed.unwrap_or_else(|| rng.random());
                         self.effect = Some((make_logged(kind, &sc, seed, ""), now));
                         self.target.sep_lit.set(0.0);
                     }
@@ -1175,6 +1171,11 @@ impl<'a> App<'a> {
         ));
         // New layout: restart with a fresh effect.
         self.effect = None;
+        self.reschedule(now);
+    }
+
+    /// Drop any planned effect and pick one afresh from `now`.
+    fn reschedule(&mut self, now: f64) {
         self.pending = None;
         self.next_mark = None;
         self.next_effect_at = now;
@@ -1360,7 +1361,7 @@ impl<'a> App<'a> {
         let (left, right, row) = match self.cli.status_pos {
             StatusPos::Below => (ox, ox + tw, status_row),
             StatusPos::Top => (margin, sw - margin, 1),
-            StatusPos::Bottom => (margin, sw - margin, sh - 2 - self.edge_rows().1 + 2),
+            StatusPos::Bottom => (margin, sw - margin, sh - self.edge_rows().1),
         };
         let mut x = match self.cli.status_align {
             StatusAlign::Left => left,
@@ -1821,14 +1822,16 @@ impl<'a> App<'a> {
     /// knows and fits); otherwise as a line of text.
     fn title_glyphs(&self, title: &str) -> font::Glyphs {
         let max_w = (self.frame.w - 4).max(0) as usize;
+        // Large titles drop accents (`café` → `cafe`); the small one keeps them.
+        let big = font::fold(title);
         if self.title_large
             && self.cli.font == font::FontKind::Nixie
-            && let Some(g) = nixie::title(title, max_w, self.nixie_style())
+            && let Some(g) = nixie::title(&big, max_w, self.nixie_style())
         {
             return g;
         }
-        if self.title_large && font::block_supports(title) && font::block_width(title, 1) as i32 <= self.frame.w - 4 {
-            font::block(title, 1)
+        if self.title_large && font::block_supports(&big) && font::block_width(&big, 1) as i32 <= self.frame.w - 4 {
+            font::block(&big, 1)
         } else {
             font::plain(title)
         }

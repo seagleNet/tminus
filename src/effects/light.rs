@@ -380,24 +380,13 @@ pub fn laseretch(sc: &Scene, rng: &mut impl Rng) -> Box<dyn Effect> {
     // from a random cell; blank cells are skipped.
     let mut order = Vec::with_capacity(n);
     if n > 0 {
-        let neighbors = |i: usize| {
-            let (r, c) = (i / tw, i % tw);
-            [
-                (r > 0).then(|| i - tw),
-                (c + 1 < tw).then_some(i + 1),
-                (i + tw < n).then_some(i + tw),
-                (c > 0).then(|| i - 1),
-            ]
-            .into_iter()
-            .flatten()
-        };
         let mut seen = vec![false; n];
         let first = rng.random_range(0..n);
         seen[first] = true;
         let mut stack = vec![first];
         order.push(first);
         while let Some(&current) = stack.last() {
-            let unvisited: Vec<usize> = neighbors(current).filter(|&j| !seen[j]).collect();
+            let unvisited: Vec<usize> = grid_neighbors(current, tw, n).filter(|&j| !seen[j]).collect();
             if let Some(&next) = unvisited.choose(rng) {
                 seen[next] = true;
                 order.push(next);
@@ -995,6 +984,20 @@ impl Effect for Beams {
     }
 }
 
+/// The cells above, right of, below and left of cell `i` in a grid `tw`
+/// wide with `n` cells (those that exist).
+fn grid_neighbors(i: usize, tw: usize, n: usize) -> impl Iterator<Item = usize> {
+    let (r, c) = (i / tw, i % tw);
+    [
+        (r > 0).then(|| i - tw),
+        (c + 1 < tw).then_some(i + 1),
+        (i + tw < n).then_some(i + tw),
+        (c > 0).then(|| i - 1),
+    ]
+    .into_iter()
+    .flatten()
+}
+
 /// tte's `PrimsSimple` over the canvas grid: a random spanning tree grown
 /// from `first`, linking one neighbour a step. Returns the cells in the
 /// order they're linked, and each cell's linked neighbours.
@@ -1004,24 +1007,13 @@ fn prims_simple(tw: usize, n: usize, first: usize, rng: &mut impl Rng) -> (Vec<u
     if n == 0 {
         return (order, links);
     }
-    let neighbors = |i: usize| {
-        let (r, c) = (i / tw, i % tw);
-        [
-            (r > 0).then(|| i - tw),
-            (c + 1 < tw).then_some(i + 1),
-            (i + tw < n).then_some(i + tw),
-            (c > 0).then(|| i - 1),
-        ]
-        .into_iter()
-        .flatten()
-    };
     let mut linked = vec![false; n];
     linked[first] = true;
     order.push(first);
     let mut edge = vec![first];
     while !edge.is_empty() {
         let current = edge.remove(rng.random_range(0..edge.len()));
-        let mut unlinked: Vec<usize> = neighbors(current).filter(|&j| !linked[j]).collect();
+        let mut unlinked: Vec<usize> = grid_neighbors(current, tw, n).filter(|&j| !linked[j]).collect();
         if unlinked.is_empty() {
             continue;
         }
@@ -1033,7 +1025,7 @@ fn prims_simple(tw: usize, n: usize, first: usize, rng: &mut impl Rng) -> (Vec<u
         if !unlinked.is_empty() {
             edge.push(current);
         }
-        if neighbors(next).any(|j| !linked[j]) {
+        if grid_neighbors(next, tw, n).any(|j| !linked[j]) {
             edge.push(next);
         }
     }

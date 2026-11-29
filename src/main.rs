@@ -849,4 +849,38 @@ mod tests {
         // Digits are fixed-width so the clock doesn't wobble.
         assert_eq!(font::shadow("11:11").w, font::shadow("00:00").w);
     }
+
+    #[test]
+    fn accents_fold_and_other_text_stays_whole() {
+        use crate::font::{self, FontKind};
+        let render =
+            |text, kind, scale| font::render(text, kind, 200, 50, scale, crate::nixie::Style::default(), false).chars;
+        assert_eq!(font::fold("Café Ölçüm"), "Cafe Olcum");
+        // One letter from each run of the table, and ones with no single base letter.
+        assert_eq!(
+            font::fold("ÀÇÐÑØÝàçðñøÿĀĆĎĒĜĤĨĴĶĹŃŌŔŚŢŨŴŶŹžſ ÆßŒ×Ŋĸ"),
+            "ACDNOYacdnoyACDEGHIJKLNORSTUWYZzs ÆßŒ×Ŋĸ"
+        );
+        // The big fonts draw accented letters as their base letter.
+        for (kind, scale) in [
+            (FontKind::Auto, None),
+            (FontKind::Nixie, None),
+            (FontKind::Auto, Some(2)),
+        ] {
+            assert_eq!(
+                render("Café", kind, scale),
+                render("Cafe", kind, scale),
+                "{kind:?} {scale:?}"
+            );
+        }
+        // Plain text keeps them; text no big font has goes to it whole.
+        assert!(render("Café", FontKind::Plain, None).contains(&'é'));
+        for (kind, scale) in [
+            (FontKind::Auto, None),
+            (FontKind::Block, None),
+            (FontKind::Auto, Some(2)),
+        ] {
+            assert!(render("50€", kind, scale).contains(&'€'), "{kind:?} {scale:?}");
+        }
+    }
 }

@@ -362,10 +362,6 @@ fn from_omarchy_dir(dir: &std::path::Path, name: &str) -> Option<Theme> {
 /// generated files so it matches exactly even if it's installed elsewhere.
 pub fn from_omarchy() -> Vec<Theme> {
     let mut themes: Vec<Theme> = Vec::new();
-    let mut add = |t: Theme| match themes.iter_mut().find(|x| x.name == t.name) {
-        Some(slot) => *slot = t,
-        None => themes.push(t),
-    };
     let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
     let mut roots: Vec<std::path::PathBuf> = Vec::new();
     if let Some(p) = std::env::var_os("OMARCHY_PATH").filter(|v| !v.is_empty()) {
@@ -387,13 +383,13 @@ pub fn from_omarchy() -> Vec<Theme> {
                 .and_then(|n| n.to_str())
                 .and_then(|n| from_omarchy_dir(&dir, n))
             {
-                add(t);
+                merge(&mut themes, vec![t]);
             }
         }
     }
     let active = omarchy_current().zip(omarchy_name());
     if let Some(t) = active.and_then(|(dir, name)| from_omarchy_dir(&dir.join("theme"), &name)) {
-        add(t);
+        merge(&mut themes, vec![t]);
     }
     themes
 }
