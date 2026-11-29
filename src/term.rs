@@ -208,6 +208,11 @@ pub struct Term {
     bce: bool,
     /// What the last `present` wrote.
     pub presented: Presented,
+    /// The startup queries timed out: their reply may still come, and must
+    /// not reach crossterm as key presses (`r`, `g`, `b` of `rgb:`, ...).
+    /// `wait_input` eats input until it ends (DA1) or this deadline.
+    late_until: Option<std::time::Instant>,
+    late: Vec<u8>,
     /// A frame's output, reused.
     buf: Vec<u8>,
 }
@@ -231,7 +236,7 @@ impl Term {
         #[cfg(unix)]
         let tty = std::fs::File::open("/dev/tty")?;
         #[cfg(unix)]
-        let probe = probe(&mut out, &tty);
+        let probe = probe(&mut out, &tty, std::time::Duration::from_millis(300));
         #[cfg(not(unix))]
         let probe = Probe::skipped("not on this platform");
         Ok(Term {
@@ -239,6 +244,9 @@ impl Term {
             shown: None,
             #[cfg(unix)]
             tty,
+            late_until: (probe.skipped.is_none() && probe.da1.is_none())
+                .then(|| std::time::Instant::now() + LATE_REPLY),
+            late: Vec::new(),
             probe,
             bce: back_color_erase(),
             presented: Presented::default(),
@@ -278,7 +286,7 @@ impl Term {
     /// hangs up (crossterm-rs/crossterm#793), so callers only hand control to
     /// it when this reports `Ready`; a hangup surfaces here as `HungUp`.
     #[cfg(unix)]
-    pub fn wait_input(&self, timeout: std::time::Duration) -> io::Result<Input> {
+    pub fn wait_input(&mut self, timeout: std::time::Duration) -> io::Result<Input> {
         use std::os::fd::AsRawFd;
         let mut pfd = libc::pollfd {
             fd: self.tty.as_raw_fd(),
@@ -299,6 +307,8 @@ impl Term {
         }
         Ok(if pfd.revents & (libc::POLLHUP | libc::POLLERR | libc::POLLNVAL) != 0 {
             Input::HungUp
+        } else if pfd.revents & libc::POLLIN != 0 && self.eat_late_reply()? {
+            Input::None
         } else if pfd.revents & libc::POLLIN != 0 {
             Input::Ready
         } else {
@@ -306,8 +316,32 @@ impl Term {
         })
     }
 
+    /// While a timed-out reply may still come (`late_until`): read what's
+    /// there and drop it; true if it did. Keys typed in the same read go too.
+    #[cfg(unix)]
+    fn eat_late_reply(&mut self) -> io::Result<bool> {
+        use std::io::Read;
+        let Some(until) = self.late_until else { return Ok(false) };
+        if std::time::Instant::now() >= until {
+            self.late_until = None;
+            if !self.late.is_empty() {
+                crate::debug::event(format!("dropped {} bytes of a late, unfinished reply", self.late.len()));
+            }
+            return Ok(false);
+        }
+        let mut buf = [0u8; 256];
+        let n = (&self.tty).read(&mut buf)?;
+        self.late.extend_from_slice(&buf[..n]);
+        if n == 0 || has_da1_reply(&self.late) {
+            self.late_until = None;
+            let (osc11, da1) = replies(&self.late);
+            crate::debug::event(format!("dropped a late reply: OSC 11 {osc11:?}, DA1 {da1:?}"));
+        }
+        Ok(true)
+    }
+
     #[cfg(not(unix))]
-    pub fn wait_input(&self, timeout: std::time::Duration) -> io::Result<Input> {
+    pub fn wait_input(&mut self, timeout: std::time::Duration) -> io::Result<Input> {
         Ok(if crossterm::event::poll(timeout)? {
             Input::Ready
         } else {
@@ -512,6 +546,9 @@ pub fn back_color_erase() -> bool {
         .is_ok_and(|s| s.success())
 }
 
+/// How long after the startup queries time out a late reply is still eaten.
+const LATE_REPLY: std::time::Duration = std::time::Duration::from_secs(2);
+
 /// What the terminal answered to the startup queries, for the debug panel
 /// and report.
 #[derive(Clone, Debug, Default)]
@@ -588,7 +625,9 @@ pub fn probe_now() -> Probe {
         if terminal::enable_raw_mode().is_err() {
             return Probe::skipped("couldn't set raw mode");
         }
-        let probe = probe(&mut io::stdout(), &tty);
+        // Nothing interactive waits: give a slow terminal (SSH) time, so its
+        // reply doesn't land in the shell after we exit.
+        let probe = probe(&mut io::stdout(), &tty, LATE_REPLY);
         let _ = terminal::disable_raw_mode();
         probe
     }
@@ -600,13 +639,13 @@ pub fn probe_now() -> Probe {
 /// to mislead. `out` writes to it, `tty` reads from it; it should be in raw
 /// mode.
 #[cfg(unix)]
-pub fn probe(out: &mut impl Write, tty: &std::fs::File) -> Probe {
+pub fn probe(out: &mut impl Write, tty: &std::fs::File, wait: std::time::Duration) -> Probe {
     // Neovim's (and Vim's) :terminal answer with libvterm's default,
     // black, not the color they actually draw; the theme's guess is better.
     if ["NVIM", "VIM_TERMINAL"].iter().any(|v| std::env::var_os(v).is_some()) {
         return Probe::skipped("inside Neovim/Vim");
     }
-    query_background(out, tty)
+    query_background(out, tty, wait)
 }
 
 /// Ask the terminal for its background color (OSC 11). A device-attributes
@@ -614,10 +653,9 @@ pub fn probe(out: &mut impl Write, tty: &std::fs::File) -> Probe {
 /// stop waiting even if OSC 11 isn't supported. Both replies are read here,
 /// before crossterm's reader starts, so they never turn into key presses.
 #[cfg(unix)]
-fn query_background(out: &mut impl Write, tty: &std::fs::File) -> Probe {
+fn query_background(out: &mut impl Write, tty: &std::fs::File, wait: std::time::Duration) -> Probe {
     use std::io::Read;
     use std::os::fd::AsRawFd;
-    const WAIT: std::time::Duration = std::time::Duration::from_millis(300);
     let start = std::time::Instant::now();
     if out
         .write_all(b"\x1b]11;?\x1b\\\x1b[c")
@@ -626,7 +664,7 @@ fn query_background(out: &mut impl Write, tty: &std::fs::File) -> Probe {
     {
         return Probe::skipped("couldn't write to the terminal");
     }
-    let deadline = start + WAIT;
+    let deadline = start + wait;
     let mut reply = Vec::new();
     let mut buf = [0u8; 256];
     while !has_da1_reply(&reply) {
