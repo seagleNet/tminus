@@ -72,6 +72,24 @@ impl Frame {
         self.cells.fill(None);
     }
 
+    /// The screen as text: rows on lines, trailing blanks cut (for reports).
+    pub fn snapshot(&self) -> String {
+        let mut out = String::new();
+        for row in self.cells.chunks(self.w.max(1) as usize) {
+            let line: String = row
+                .iter()
+                .filter_map(|c| match c {
+                    Some(c) if c.ch == WIDE_TAIL => None,
+                    Some(c) => Some(c.ch),
+                    None => Some(' '),
+                })
+                .collect();
+            out.push_str(line.trim_end());
+            out.push('\n');
+        }
+        out
+    }
+
     /// The characters drawn, row by row (for tests).
     #[cfg(test)]
     pub fn chars(&self) -> String {
@@ -167,6 +185,9 @@ impl<W: Write> Write for Counted<W> {
 pub struct Presented {
     /// Cells rewritten.
     pub cells: usize,
+    /// Cells left alone only because their color moved within
+    /// `COLOR_TOLERANCE` (they differ from what the terminal shows).
+    pub near: usize,
     /// The whole screen was repainted.
     pub full: bool,
 }
@@ -179,8 +200,9 @@ pub struct Term {
     tty: std::fs::File,
     /// What the terminal currently shows (as last written by us).
     shown: Option<Frame>,
-    /// The terminal's own background color, if it told us.
-    background: Option<Rgb>,
+    /// What the terminal answered at startup (its background color, if it
+    /// told us).
+    probe: Probe,
     /// Clearing fills with the current background color (terminfo `bce`),
     /// so a background fill needn't print every blank cell.
     bce: bool,
@@ -208,22 +230,16 @@ impl Term {
         )?;
         #[cfg(unix)]
         let tty = std::fs::File::open("/dev/tty")?;
-        // Neovim's (and Vim's) :terminal answer with libvterm's default,
-        // black, not the color they actually draw; the theme's guess is better.
         #[cfg(unix)]
-        let background = if ["NVIM", "VIM_TERMINAL"].iter().any(|v| std::env::var_os(v).is_some()) {
-            None
-        } else {
-            query_background(&mut out, &tty)
-        };
+        let probe = probe(&mut out, &tty);
         #[cfg(not(unix))]
-        let background = None;
+        let probe = Probe::skipped("not on this platform");
         Ok(Term {
             out,
             shown: None,
             #[cfg(unix)]
             tty,
-            background,
+            probe,
             bce: back_color_erase(),
             presented: Presented::default(),
             buf: Vec::new(),
@@ -233,7 +249,12 @@ impl Term {
     /// The terminal's background color, as it reported at startup. Fades to
     /// "no fill" should end on this, or they visibly jump at the last frame.
     pub fn background(&self) -> Option<Rgb> {
-        self.background
+        self.probe.background
+    }
+
+    /// What the terminal answered at startup.
+    pub fn probe(&self) -> &Probe {
+        &self.probe
     }
 
     /// Whether clearing paints with the background color (terminfo `bce`).
@@ -334,6 +355,7 @@ fn diff(out: &mut impl Write, shown: &mut Option<Frame>, f: &Frame, bce: bool) -
     }
     let shown = shown.as_mut().expect("set above when missing");
     let mut cells = 0;
+    let mut near = 0;
     let mut cur: Option<(i32, i32)> = None;
     let mut color: Option<Rgb> = None;
     // The background in effect: `Some(None)` is the terminal's default.
@@ -349,7 +371,14 @@ fn diff(out: &mut impl Write, shown: &mut Option<Frame>, f: &Frame, bce: bool) -
                     continue;
                 }
             } else {
-                if unchanged(new, shown.cells[i]) {
+                // Most cells are exactly as shown: check that first, it's
+                // cheaper than the tolerance.
+                let old = shown.cells[i];
+                if new == old {
+                    continue;
+                }
+                if unchanged(new, old) {
+                    near += 1;
                     continue;
                 }
                 shown.cells[i] = new;
@@ -413,7 +442,7 @@ fn diff(out: &mut impl Write, shown: &mut Option<Frame>, f: &Frame, bce: bool) -
             cur = Some((x + advance, y));
         }
     }
-    Ok(Presented { cells, full })
+    Ok(Presented { cells, near, full })
 }
 
 /// Whether printing the unchanged cells of a gap on the row again costs fewer
@@ -472,7 +501,7 @@ fn unchanged(new: Option<Cell>, shown: Option<Cell>) -> bool {
 /// Whether the terminal's terminfo entry has `bce` (background color erase).
 /// `tput` exits 0 only when it does; no `tput`, or an unknown or older
 /// terminal (`screen`), means no, which keeps painting every blank cell.
-fn back_color_erase() -> bool {
+pub fn back_color_erase() -> bool {
     use std::process::{Command, Stdio};
     Command::new("tput")
         .arg("bce")
@@ -483,18 +512,121 @@ fn back_color_erase() -> bool {
         .is_ok_and(|s| s.success())
 }
 
+/// What the terminal answered to the startup queries, for the debug panel
+/// and report.
+#[derive(Clone, Debug, Default)]
+pub struct Probe {
+    /// Why it wasn't asked.
+    pub skipped: Option<&'static str>,
+    /// The background color from the OSC 11 reply.
+    pub background: Option<Rgb>,
+    /// The OSC 11 reply as it came (`rgb:RRRR/GGGG/BBBB`).
+    pub osc11: Option<String>,
+    /// The DA1 reply's parameters (`?62;22`).
+    pub da1: Option<String>,
+    /// How long the answers took (or the wait, when DA1 never came).
+    pub took: std::time::Duration,
+}
+
+impl Probe {
+    fn skipped(why: &'static str) -> Self {
+        Probe {
+            skipped: Some(why),
+            ..Probe::default()
+        }
+    }
+
+    /// Why the background is unknown, in a few words (`None` when known).
+    pub fn why_no_background(&self) -> Option<&'static str> {
+        match (self.background, self.skipped, &self.osc11, &self.da1) {
+            (Some(_), ..) => None,
+            (None, Some(why), ..) => Some(why),
+            (None, None, Some(_), _) => Some("unreadable OSC 11 reply"),
+            (None, None, None, Some(_)) => Some("no OSC 11 support"),
+            (None, None, None, None) => Some("no reply"),
+        }
+    }
+
+    /// Rows for the debug report.
+    pub fn rows(&self) -> Vec<(&'static str, String)> {
+        if let Some(why) = self.skipped {
+            return vec![("queries", format!("not sent: {why}"))];
+        }
+        let ms = format!("{:.0}ms", self.took.as_secs_f64() * 1000.0);
+        vec![
+            (
+                "OSC 11 (bg)",
+                match (&self.osc11, self.background) {
+                    (Some(r), Some(Rgb(red, g, b))) => format!("{r}  = #{red:02x}{g:02x}{b:02x}"),
+                    (Some(r), None) => format!("{r}  (unreadable)"),
+                    (None, _) => "no reply".to_string(),
+                },
+            ),
+            (
+                "DA1",
+                match &self.da1 {
+                    Some(r) => format!("{r}  after {ms}"),
+                    None => format!("no reply, gave up after {ms}"),
+                },
+            ),
+        ]
+    }
+}
+
+/// Ask the terminal on stdout what `Term::enter` asks, outside the TUI
+/// (`--debug-report`).
+pub fn probe_now() -> Probe {
+    use std::io::IsTerminal;
+    if !io::stdout().is_terminal() {
+        return Probe::skipped("stdout is not a terminal");
+    }
+    #[cfg(unix)]
+    {
+        let Ok(tty) = std::fs::File::open("/dev/tty") else {
+            return Probe::skipped("no /dev/tty");
+        };
+        if terminal::enable_raw_mode().is_err() {
+            return Probe::skipped("couldn't set raw mode");
+        }
+        let probe = probe(&mut io::stdout(), &tty);
+        let _ = terminal::disable_raw_mode();
+        probe
+    }
+    #[cfg(not(unix))]
+    Probe::skipped("not on this platform")
+}
+
+/// Ask the terminal for its background color (OSC 11), unless that's known
+/// to mislead. `out` writes to it, `tty` reads from it; it should be in raw
+/// mode.
+#[cfg(unix)]
+pub fn probe(out: &mut impl Write, tty: &std::fs::File) -> Probe {
+    // Neovim's (and Vim's) :terminal answer with libvterm's default,
+    // black, not the color they actually draw; the theme's guess is better.
+    if ["NVIM", "VIM_TERMINAL"].iter().any(|v| std::env::var_os(v).is_some()) {
+        return Probe::skipped("inside Neovim/Vim");
+    }
+    query_background(out, tty)
+}
+
 /// Ask the terminal for its background color (OSC 11). A device-attributes
 /// query (DA1) follows it: every terminal answers that, so we know when to
 /// stop waiting even if OSC 11 isn't supported. Both replies are read here,
 /// before crossterm's reader starts, so they never turn into key presses.
 #[cfg(unix)]
-fn query_background(out: &mut impl Write, tty: &std::fs::File) -> Option<Rgb> {
+fn query_background(out: &mut impl Write, tty: &std::fs::File) -> Probe {
     use std::io::Read;
     use std::os::fd::AsRawFd;
     const WAIT: std::time::Duration = std::time::Duration::from_millis(300);
-    out.write_all(b"\x1b]11;?\x1b\\\x1b[c").ok()?;
-    out.flush().ok()?;
-    let deadline = std::time::Instant::now() + WAIT;
+    let start = std::time::Instant::now();
+    if out
+        .write_all(b"\x1b]11;?\x1b\\\x1b[c")
+        .and_then(|()| out.flush())
+        .is_err()
+    {
+        return Probe::skipped("couldn't write to the terminal");
+    }
+    let deadline = start + WAIT;
     let mut reply = Vec::new();
     let mut buf = [0u8; 256];
     while !has_da1_reply(&reply) {
@@ -517,7 +649,29 @@ fn query_background(out: &mut impl Write, tty: &std::fs::File) -> Option<Rgb> {
             Ok(n) => reply.extend_from_slice(&buf[..n]),
         }
     }
-    parse_osc11(&reply)
+    let (osc11, da1) = replies(&reply);
+    Probe {
+        skipped: None,
+        background: parse_osc11(&reply),
+        osc11,
+        da1,
+        took: start.elapsed(),
+    }
+}
+
+/// The OSC 11 reply's value (`rgb:...`) and the DA1 reply's parameters
+/// (`?62;22`) in what the terminal answered, for the debug report.
+fn replies(bytes: &[u8]) -> (Option<String>, Option<String>) {
+    let text = String::from_utf8_lossy(bytes);
+    let osc11 = text.find("\x1b]11;").map(|i| {
+        let rest = &text[i + 5..];
+        rest[..rest.find(['\x07', '\x1b']).unwrap_or(rest.len())].to_string()
+    });
+    let da1 = text.find("\x1b[?").and_then(|i| {
+        let rest = &text[i + 2..];
+        rest.find('c').map(|end| rest[..end].to_string())
+    });
+    (osc11, da1)
 }
 
 /// Whether `bytes` contain a DA1 reply (`ESC [ ? ... c`).
@@ -560,6 +714,42 @@ pub fn restore() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reads_the_replies_for_the_report() {
+        let some = |s: &str| Some(s.to_string());
+        // ST-ended OSC 11, then DA1.
+        let r = replies(b"\x1b]11;rgb:1a1a/1b1b/2626\x1b\\\x1b[?62;22c");
+        assert_eq!(r, (some("rgb:1a1a/1b1b/2626"), some("?62;22")));
+        // DA1 first, BEL-ended OSC 11.
+        let r = replies(b"\x1b[?1;2c\x1b]11;rgb:ff/00/00\x07");
+        assert_eq!(r, (some("rgb:ff/00/00"), some("?1;2")));
+        // No OSC 11 support.
+        assert_eq!(replies(b"\x1b[?62c"), (None, some("?62")));
+    }
+
+    #[test]
+    fn snapshot_shows_the_screen_as_text() {
+        let mut f = Frame::new(5, 2);
+        f.text(0, 0, "a界b", Rgb(1, 2, 3));
+        f.text(1, 1, "c", Rgb(1, 2, 3));
+        assert_eq!(f.snapshot(), "a界b\n c\n");
+    }
+
+    #[test]
+    fn diff_counts_cells_kept_by_the_color_tolerance() {
+        let mut f = Frame::new(4, 1);
+        let cell = |fg| Some(Cell { ch: 'a', fg, bg: None });
+        f.set(0, 0, cell(Rgb(100, 100, 100)));
+        f.set(1, 0, cell(Rgb(100, 100, 100)));
+        let mut shown = None;
+        diff(&mut Vec::new(), &mut shown, &f, false).unwrap();
+        // One drifts within the tolerance, one past it.
+        f.set(0, 0, cell(Rgb(102, 100, 100)));
+        f.set(1, 0, cell(Rgb(110, 100, 100)));
+        let p = diff(&mut Vec::new(), &mut shown, &f, false).unwrap();
+        assert_eq!((p.cells, p.near, p.full), (1, 1, false));
+    }
 
     /// Plays `diff`'s output on a minimal terminal (bce, the sequences it
     /// writes) and checks the screen shows each of a run of random frames.

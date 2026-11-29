@@ -26,6 +26,8 @@ const ALIGN_LEAD: f64 = 5.7;
 
 /// Seconds the background keeps flashing after zero (or a segment change).
 const DONE_FLASH_FOR: f64 = 3.0;
+/// The debug panel's graph column: the graph, a space and its largest value.
+const GRAPH_W: i32 = crate::debug::HISTORY as i32 + 1 + 9;
 
 /// One segment of the countdown (a plain timer is a single segment).
 #[derive(Clone, Debug)]
@@ -104,8 +106,26 @@ impl Demo {
     }
 }
 
+/// Build an effect with `effects::make_seeded`, logging enough to build it
+/// again: kind, seed, the canvas and its place, screen and theme (`more`
+/// after that).
+fn make_logged(kind: effects::Kind, sc: &Scene, seed: u64, more: &str) -> Box<dyn effects::Effect> {
+    crate::debug::event(format!(
+        "effect {} seed {seed} on canvas {}x{} at {},{} on {}x{}, theme {}{more}",
+        kind_name(kind),
+        sc.t.w,
+        sc.t.h,
+        sc.ox,
+        sc.oy,
+        sc.sw,
+        sc.sh,
+        sc.theme.name
+    ));
+    effects::make_seeded(kind, sc, seed)
+}
+
 /// An effect's CLI name (`beams`, `orbittingvolley`, ...).
-fn kind_name(kind: effects::Kind) -> String {
+pub(crate) fn kind_name(kind: effects::Kind) -> String {
     use clap::ValueEnum;
     kind.to_possible_value()
         .map(|v| v.get_name().to_string())
@@ -317,10 +337,12 @@ impl<'a> App<'a> {
         self.next_moment = Moment::Zero;
         let done = self.plan[self.seg].label.clone();
         if self.is_last() {
+            crate::debug::event("completed");
             self.finished_at = Some(now);
             self.next_effect_at = now;
             return Some(Event::Completed { done });
         }
+        crate::debug::event(format!("segment {} done", self.seg + 1));
         let next = self.plan[self.seg + 1].label.clone();
         if self.cli.confirm {
             self.finished_at = Some(now);
@@ -335,6 +357,7 @@ impl<'a> App<'a> {
     /// Start segment `seg` from its beginning.
     fn go_to(&mut self, seg: usize, now: f64) {
         self.seg = seg.min(self.plan.len() - 1);
+        crate::debug::event(format!("segment {} of {}", self.seg + 1, self.plan.len()));
         self.timer = Timer::new(self.plan[self.seg].dur);
         self.finished_at = None;
         self.theme = self.plan[self.seg].theme.unwrap_or(self.base_theme);
@@ -387,6 +410,14 @@ impl<'a> App<'a> {
 
     /// Handle a key press. Returns true if the user asked to quit.
     pub fn on_key(&mut self, code: KeyCode, mods: KeyModifiers, now: f64) -> bool {
+        crate::debug::event(format!(
+            "key {code:?}{}",
+            if mods.is_empty() {
+                String::new()
+            } else {
+                format!(" {mods:?}")
+            }
+        ));
         if self.demo.is_some() && !self.help && self.on_demo_key(code, now) {
             return false;
         }
@@ -394,6 +425,13 @@ impl<'a> App<'a> {
             KeyCode::Char('c') if mods.contains(KeyModifiers::CONTROL) => return true,
             KeyCode::Char('h' | '?') => self.help = !self.help,
             KeyCode::Char('d' | 'D') => self.stats.toggle(),
+            KeyCode::Char('g') => {
+                self.stats.graphs = !self.stats.graphs;
+                if self.stats.graphs && !self.stats.shown() {
+                    self.stats.toggle();
+                }
+            }
+            KeyCode::Char('w') => self.stats.report_due = true,
             // q and Esc close the popup first; with no popup they quit.
             KeyCode::Char('q') | KeyCode::Esc if self.help => self.help = false,
             KeyCode::Char('q') | KeyCode::Esc => return true,
@@ -467,6 +505,7 @@ impl<'a> App<'a> {
 
     /// Run a command from `t- ctl` (see `control`).
     pub fn remote(&mut self, line: &str, now: f64) -> Result<Reply, String> {
+        crate::debug::event(format!("remote {line:?}"));
         let mut words = line.split_whitespace();
         let cmd = words.next().unwrap_or_default();
         let arg = words.collect::<Vec<_>>().join(" ");
@@ -498,6 +537,15 @@ impl<'a> App<'a> {
         }
         self.sample();
         Ok(Reply::Ok)
+    }
+
+    /// The effect playing and when it started, for the debug history.
+    pub fn effect_kind(&self) -> Option<(effects::Kind, f64)> {
+        self.effect
+            .as_ref()
+            .map(|(_, start)| *start)
+            .zip(self.last_effect)
+            .map(|(at, k)| (k, at))
     }
 
     /// Whether anything on screen moves fast enough to need the full frame rate.
@@ -856,6 +904,7 @@ impl<'a> App<'a> {
     // --- drawing ----------------------------------------------------------
 
     pub fn resize(&mut self, w: u16, h: u16) {
+        crate::debug::event(format!("screen {w}x{h}"));
         self.frame = Frame::new(w, h);
         self.target = Target::empty(); // force relayout
     }
@@ -966,11 +1015,7 @@ impl<'a> App<'a> {
     pub fn draw(&mut self, now: f64, rng: &mut impl rand::Rng) {
         let cli = self.cli;
         if self.layout(now) {
-            // New layout: restart with a fresh effect.
-            self.effect = None;
-            self.pending = None;
-            self.next_mark = None;
-            self.next_effect_at = now;
+            self.relaid_out(now);
         }
 
         // Clock and title form one canvas so effects animate both; the bar and
@@ -1002,12 +1047,16 @@ impl<'a> App<'a> {
 
         // Keep the final seconds readable: no big effects (tick scramble stays).
         if self.in_final_seconds() {
+            if self.effect.is_some() || self.pending.is_some() {
+                crate::debug::event("effect cut: final seconds");
+            }
             end_effect(&mut self.effect, &mut self.fx_end.0, now);
             self.pending = None;
         } else if let Some(p) = self.pending.take() {
             // Start once the time left to the round number is the effect's length.
             let lead = self.left.as_secs_f64() - p.end_left;
             if lead <= p.dur {
+                crate::debug::event(format!("effect starts, {:.3}s in", (p.dur - lead).max(0.0)));
                 self.effect = Some((p.fx, now - (p.dur - lead.max(0.0))));
                 self.target.sep_lit.set(0.0);
             } else {
@@ -1035,12 +1084,13 @@ impl<'a> App<'a> {
                         // Measure it, then end it on the mark (or, starting a
                         // rhythm, on the latest round number it can reach).
                         self.last_effect = Some(kind);
-                        let seed: u64 = rng.random();
+                        let seed: u64 = cli.effect_seed.unwrap_or_else(|| rng.random());
                         let dur = f64::from(effects::measure(kind, &sc, seed));
                         let unit = unit as f64;
                         let end_left = self.next_mark.unwrap_or(((left - dur) / unit).floor() * unit);
                         if end_left >= self.final_window() && left - dur >= end_left - 1e-6 {
-                            let fx = effects::make_seeded(kind, &sc, seed);
+                            let fx =
+                                make_logged(kind, &sc, seed, &format!(", {dur:.3}s to end at {end_left:.3}s left"));
                             self.pending = Some(Pending { fx, end_left, dur });
                         }
                         self.next_mark = self.mark_after(end_left);
@@ -1050,7 +1100,8 @@ impl<'a> App<'a> {
                     }
                     (Some(kind), None) => {
                         self.last_effect = Some(kind);
-                        self.effect = Some((effects::make(kind, &sc, rng), now));
+                        let seed: u64 = cli.effect_seed.unwrap_or_else(|| rng.random());
+                        self.effect = Some((make_logged(kind, &sc, seed, ""), now));
                         self.target.sep_lit.set(0.0);
                     }
                     // Nothing fits before this mark: keep the rhythm, try the next one.
@@ -1066,17 +1117,67 @@ impl<'a> App<'a> {
         self.frame.clear();
         let done = draw_canvas(&sc, &mut self.effect, &mut self.fx_end.1, now, &mut self.frame);
         if done {
-            end_effect(&mut self.effect, &mut self.fx_end.0, now);
-            self.next_effect_at = self.next_replay(now);
-            if let Some(demo) = self.demo.as_mut().filter(|d| d.auto) {
-                demo.step(true);
-            }
+            self.effect_done(now);
         }
 
         self.frame.bg = bg;
         self.draw_footer(now, oy + th + 1, ox, tw);
         self.draw_demo_bar();
+        self.reports(now);
         self.draw_popups(now);
+    }
+
+    /// Before the popups cover the screen: write the report asked for (`w`),
+    /// and hand the crash report a fresh context once a second.
+    fn reports(&mut self, now: f64) {
+        if !self.stats.report_due && !self.stats.second_closed {
+            return;
+        }
+        let report = self.report(now, Some(self.frame.snapshot()));
+        if std::mem::take(&mut self.stats.report_due) {
+            let result = crate::debug::write_report(&report, None);
+            if !self.stats.shown() {
+                self.stats.toggle();
+            }
+            self.stats.report = Some(match result {
+                Ok(path) => {
+                    let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
+                    let short = home.and_then(|h| path.strip_prefix(h).ok().map(|p| format!("~/{}", p.display())));
+                    format!("saved to {}", short.unwrap_or_else(|| path.display().to_string()))
+                }
+                Err(e) => format!("not saved: {e}"),
+            });
+        }
+        if std::mem::take(&mut self.stats.second_closed) {
+            crate::debug::set_crash_context(report);
+        }
+    }
+
+    /// The playing effect has finished.
+    fn effect_done(&mut self, now: f64) {
+        if let Some((_, start)) = &self.effect {
+            crate::debug::event(format!("effect done after {:.3}s", now - start));
+        }
+        end_effect(&mut self.effect, &mut self.fx_end.0, now);
+        self.next_effect_at = self.next_replay(now);
+        if let Some(demo) = self.demo.as_mut().filter(|d| d.auto) {
+            demo.step(true);
+        }
+    }
+
+    /// After a new layout: restart with a fresh effect.
+    fn relaid_out(&mut self, now: f64) {
+        crate::debug::event(format!(
+            "layout {}x{}{}",
+            self.target.w,
+            self.target.h,
+            if self.effect.is_some() { ", effect dropped" } else { "" }
+        ));
+        // New layout: restart with a fresh effect.
+        self.effect = None;
+        self.pending = None;
+        self.next_mark = None;
+        self.next_effect_at = now;
     }
 
     /// When the next periodic effect is due.
@@ -1336,22 +1437,177 @@ impl<'a> App<'a> {
     /// latency and caches, in a box in the top left corner.
     fn draw_debug(&mut self, now: f64) {
         let rows = self.debug_rows(now);
+        let graphs: Vec<Option<String>> = rows.iter().map(|(k, _)| self.debug_graph(k)).collect();
         let key_w = rows.iter().map(|(k, _)| str_width(k)).max().unwrap_or(0);
+        // The report row (no graph) may run on into the graph column.
         let val_w = rows
             .iter()
+            .filter(|(k, _)| *k != "report")
             .map(|(_, v)| str_width(v))
             .fold(self.stats.value_w, i32::max);
         self.stats.value_w = val_w;
+        let graph_w = if self.stats.graphs { GRAPH_W + 2 } else { 0 };
+        let report_w = self.stats.report.as_deref().map_or(0, str_width);
         // Border + 1 padding on each side, 2 between columns.
         let (x0, y0) = (1, 0);
-        self.draw_box((x0, y0, key_w + val_w + 2 + 4, rows.len() as i32 + 2), " debug ", 2);
+        let title = if self.stats.graphs {
+            " debug: last 30s "
+        } else {
+            " debug "
+        };
+        self.draw_box(
+            (
+                x0,
+                y0,
+                key_w + 2 + (val_w + graph_w).max(report_w) + 4,
+                rows.len() as i32 + 2,
+            ),
+            title,
+            2,
+        );
         let theme = &self.themes[self.theme];
         let (key_col, val_col) = (theme.gradient_at(0.0), theme.flash.lerp(theme.dim, 0.35));
-        for (i, (key, val)) in rows.iter().enumerate() {
+        let graph_col = theme.gradient_at(0.5);
+        for (i, ((key, val), graph)) in rows.iter().zip(&graphs).enumerate() {
             let y = y0 + 1 + i as i32;
             self.frame.text(x0 + 2, y, key, key_col);
             self.frame.text(x0 + 2 + key_w + 2, y, val, val_col);
+            if let Some(g) = graph {
+                let gx = x0 + 2 + key_w + 2 + val_w + 2;
+                let (line, label) = g.split_at(g.char_indices().nth(crate::debug::HISTORY).map_or(g.len(), |(i, _)| i));
+                self.frame.text(gx, y, line, graph_col);
+                self.frame.text(gx + crate::debug::HISTORY as i32, y, label, val_col);
+            }
         }
+    }
+
+    /// The graph after a debug panel row (with `g`): the last 30 seconds and
+    /// their largest value, or the effects played.
+    fn debug_graph(&self, key: &str) -> Option<String> {
+        use crate::debug::{bytes, ms, sparkline, timeline};
+        if !self.stats.graphs {
+            return None;
+        }
+        let h = &self.stats.history;
+        let dur = |f: fn(&crate::debug::Second) -> Duration| {
+            let (line, max) = sparkline(h.iter().map(|s| f(s).as_secs_f64()));
+            format!("{line} {}", ms(Duration::from_secs_f64(max)))
+        };
+        let num = |f: fn(&crate::debug::Second) -> f64, show: fn(f64) -> String| {
+            let (line, max) = sparkline(h.iter().map(f));
+            format!("{line} {}", show(max))
+        };
+        Some(match key {
+            "fps" => num(|s| s.fps, |m| format!("{m:.0}")),
+            "draw" => dur(|s| s.draw_max),
+            "present" => dur(|s| s.present_max),
+            "frame gap" => dur(|s| s.gap_max),
+            "output" => num(|s| s.bytes_per_s, |m| format!("{}/s", bytes(m))),
+            "cells" => num(|s| s.cells_avg, |m| format!("{m:.0}")),
+            "cpu" => num(|s| s.cpu.unwrap_or(0.0), |m| format!("{:.1}%", m * 100.0)),
+            "memory" => num(|s| s.memory.unwrap_or(0) as f64, bytes),
+            "effect" => timeline(h.iter().map(|s| (s.effect.map(kind_name), s.effect_started))),
+            _ => return None,
+        })
+    }
+
+    /// Everything the debug and crash reports hold that the app knows: the
+    /// terminal, state, timer, the panel's rows and history, and `screen`.
+    fn report(&mut self, now: f64, screen: Option<String>) -> crate::debug::Report {
+        let rows = self.debug_rows(now);
+        let theme = &self.themes[self.theme];
+        let nixie = if self.target.nixie.is_some() {
+            "nixie tubes"
+        } else if self.target.nixie_look.is_some() {
+            "nixie fallback (tubes don't fit)"
+        } else {
+            "-"
+        };
+        let mode = match () {
+            () if self.cli.clock => "clock",
+            () if self.demo.is_some() => "demo",
+            () if self.viewing => "viewer",
+            () => "timer",
+        };
+        let state = vec![
+            ("mode", mode.to_string()),
+            ("font", format!("{:?}  {nixie}", self.cli.font).to_lowercase()),
+            ("theme", theme.name.clone()),
+            ("canvas", format!("{}x{}", self.target.w, self.target.h)),
+            ("last effect", self.last_effect.map_or_else(|| "-".into(), kind_name)),
+            (
+                "pending",
+                self.pending.as_ref().map_or_else(
+                    || "-".into(),
+                    |p| format!("ends at {:.3}s left, runs {:.3}s", p.end_left, p.dur),
+                ),
+            ),
+            ("next effect", format!("{:.3} (app time {now:.3})", self.next_effect_at)),
+            (
+                "next mark",
+                self.next_mark.map_or_else(|| "-".into(), |m| format!("{m:.3}s left")),
+            ),
+            (
+                "finished at",
+                self.finished_at.map_or_else(|| "-".into(), |t| format!("{t:.3}")),
+            ),
+        ];
+        let size = Some((self.frame.w as u16, self.frame.h as u16));
+        crate::debug::Report {
+            sections: vec![
+                (
+                    "Terminal",
+                    crate::debug::terminal_rows(&self.stats.probe, size, self.stats.bce),
+                ),
+                ("State", state),
+                ("Timer", self.timer_rows()),
+                ("Panel (last second)", rows),
+            ],
+            history: self.stats.history.clone(),
+            minutes: self.stats.minutes.clone(),
+            screen,
+        }
+    }
+
+    /// The timer's state for the reports.
+    fn timer_rows(&self) -> Vec<(&'static str, String)> {
+        use std::fmt::Write as _;
+        let secs = |d: Duration| format!("{:.3}s", d.as_secs_f64());
+        let plan: Vec<String> = self
+            .plan
+            .iter()
+            .map(|s| {
+                let mut p = secs(s.dur);
+                if let Some(l) = &s.label {
+                    let _ = write!(p, ":{l}");
+                }
+                if let Some(t) = s.theme {
+                    let _ = write!(p, "@{}", self.themes[t].name);
+                }
+                p
+            })
+            .collect();
+        let now = chrono::Local::now();
+        vec![
+            ("left", secs(self.left)),
+            ("elapsed", secs(self.elapsed)),
+            ("total", secs(self.timer.total)),
+            ("paused", self.timer.paused().to_string()),
+            (
+                "wall clock",
+                if self.timer.synced() {
+                    "yes (--until, --clock)"
+                } else {
+                    "no (boot clock)"
+                }
+                .to_string(),
+            ),
+            ("until", self.cli.until.clone().unwrap_or_else(|| "-".into())),
+            ("segment", format!("{} of {}", self.seg + 1, self.plan.len())),
+            ("plan", plan.join(" ")),
+            ("handover", self.handover_state()),
+            ("local time", now.format("%Y-%m-%d %H:%M:%S%.3f %z (%Z)").to_string()),
+        ]
     }
 
     /// What the debug panel shows, row by row.
@@ -1373,7 +1629,7 @@ impl<'a> App<'a> {
         let tubes = self.target.nixie.is_some() || self.target.nixie_title.is_some();
         let (sw, sh) = (self.frame.w, self.frame.h);
         let bg = self.term_bg.map_or_else(
-            || "unknown".to_string(),
+            || format!("unknown ({})", self.stats.probe.why_no_background().unwrap_or("?")),
             |Rgb(r, g, b)| format!("#{r:02x}{g:02x}{b:02x}"),
         );
         let screen = format!("{sw}x{sh}  bg {bg}{}", if self.stats.bce { "  bce" } else { "" });
@@ -1402,6 +1658,14 @@ impl<'a> App<'a> {
             ),
             ("cells", format!("{:.0}/frame of {}{full}", s.cells_avg, sw * sh)),
             (
+                "diff",
+                format!(
+                    "{:.0}% kept  {:.0}% by ±3 color",
+                    (100.0 * (1.0 - s.cells_avg / f64::from((sw * sh).max(1)))).max(0.0),
+                    100.0 * s.near_avg / f64::from((sw * sh).max(1)),
+                ),
+            ),
+            (
                 "cpu",
                 s.cpu.map_or_else(|| "?".to_string(), |c| format!("{:.1}%", c * 100.0)),
             ),
@@ -1423,6 +1687,9 @@ impl<'a> App<'a> {
         }
         rows.push(("effect", effect));
         rows.push(("screen", screen));
+        if let Some(r) = &self.stats.report {
+            rows.push(("report", r.clone()));
+        }
         rows
     }
 

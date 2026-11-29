@@ -126,6 +126,7 @@ fn parse_cli() -> Result<(Cli, Config), ExitCode> {
     };
     // Subcommands (status, ctl) talk to a running timer; option defaults don't apply.
     if cli.no_config || cli.command.is_some() {
+        debug::set_invocation(&argv, None);
         if let Some(e) = missing {
             bail(e);
         }
@@ -137,6 +138,7 @@ fn parse_cli() -> Result<(Cli, Config), ExitCode> {
         .map(|p| (p, true))
         .or_else(|| config::default_path().map(|p| (p, false)))
     else {
+        debug::set_invocation(&argv, None);
         if let Some(e) = missing {
             bail(e);
         }
@@ -145,6 +147,7 @@ fn parse_cli() -> Result<(Cli, Config), ExitCode> {
     let in_config = |e: &dyn std::fmt::Display| fail(&format!("in config {}: {e}", path.display()));
     let mut config = config::load(&path, &Cli::command(), required).map_err(|e| in_config(&e))?;
     if config.args.is_empty() {
+        debug::set_invocation(&argv, Some((path.clone(), Vec::new())));
         if let Some(e) = missing {
             bail(e);
         }
@@ -156,6 +159,7 @@ fn parse_cli() -> Result<(Cli, Config), ExitCode> {
     if !cli.durations.is_empty() || cli.until.is_some() || cli.demo {
         from_config.retain(|a| a != "--clock");
     }
+    debug::set_invocation(&argv, Some((path.clone(), from_config.clone())));
     let merged = argv[..1]
         .iter()
         .cloned()
@@ -181,6 +185,9 @@ fn main() -> ExitCode {
         Ok(parsed) => parsed,
         Err(code) => return code,
     };
+    // A panic writes a crash report (and says where, by notification too
+    // when there's no terminal to say it on).
+    debug::install_crash_hook(report);
 
     if let Some(command) = &cli.command {
         return run_command(command);
@@ -197,6 +204,9 @@ fn main() -> ExitCode {
     }
     if cli.list_themes {
         return print_out(theme::list(&themes, default_theme).as_bytes());
+    }
+    if cli.debug_report {
+        return debug_report(&cli, &themes, default_theme);
     }
 
     let find_theme = |name: &str| {
@@ -352,6 +362,33 @@ fn run_command(command: &Command) -> ExitCode {
                 ExitCode::from(1)
             }
         },
+    }
+}
+
+/// `--debug-report`: what the `w` key writes, without the live numbers.
+fn debug_report(cli: &Cli, themes: &[theme::Theme], default_theme: usize) -> ExitCode {
+    let probe = term::probe_now();
+    let terminal = debug::terminal_rows(&probe, terminal::size().ok(), term::back_color_erase());
+    let tty = |t: bool| if t { "terminal" } else { "not a terminal" };
+    let setup = vec![
+        ("font", format!("{:?}", cli.font).to_lowercase()),
+        (
+            "theme",
+            cli.theme
+                .clone()
+                .unwrap_or_else(|| format!("{} (default)", themes[default_theme].name)),
+        ),
+        ("themes", themes.len().to_string()),
+        ("stdin", tty(std::io::stdin().is_terminal()).to_string()),
+        ("stdout", tty(std::io::stdout().is_terminal()).to_string()),
+    ];
+    let report = debug::Report {
+        sections: vec![("Terminal", terminal), ("Setup", setup)],
+        ..debug::Report::default()
+    };
+    match debug::write_report(&report, None) {
+        Ok(path) => print_out(format!("{}\n", path.display()).as_bytes()),
+        Err(e) => fail(&format!("can't write the debug report: {e}")),
     }
 }
 
@@ -578,14 +615,19 @@ fn run(cli: &Cli, app: &mut App, mut server: Option<Server>) -> std::io::Result<
     let mut term =
         Term::enter().map_err(|e| std::io::Error::new(e.kind(), format!("needs to run in a terminal ({e})")))?;
     app.term_bg = term.background();
+    app.stats.probe = term.probe().clone();
     let mut rng = rand::rng();
     let epoch = Instant::now();
     let frame_dur = Duration::from_secs_f64(1.0 / f64::from(cli.fps));
     let (w, h) = terminal::size()?;
+    debug::event(format!("start, fps {}", cli.fps));
     app.resize(w, h);
     // A viewer (`t- ctl attach`) keeps in step with the timer it shows.
     let mut synced_at: Option<Instant> = None;
     app.stats.bce = term.bce();
+    // The last frame's time on both clocks: the boot clock runs on while
+    // the machine sleeps, `Instant` doesn't (for the event log).
+    let mut clocks = (Instant::now(), clock::BootInstant::now());
 
     loop {
         // When input was read this frame, for the debug panel's latency.
@@ -652,6 +694,8 @@ fn run(cli: &Cli, app: &mut App, mut server: Option<Server>) -> std::io::Result<
             }
         }
 
+        log_gaps(&mut clocks);
+
         let (drawing, written) = (Instant::now(), term.written());
         app.draw(now, &mut rng);
         let presenting = Instant::now();
@@ -663,7 +707,9 @@ fn run(cli: &Cli, app: &mut App, mut server: Option<Server>) -> std::io::Result<
             present: at - presenting,
             bytes: term.written() - written,
             cells: term.presented.cells,
+            near: term.presented.near,
             full: term.presented.full,
+            effect: app.effect_kind(),
         });
         if let Some(k) = key_at {
             app.stats.key_latency = Some(at - k);
@@ -680,6 +726,21 @@ fn run(cli: &Cli, app: &mut App, mut server: Option<Server>) -> std::io::Result<
             return Ok(app.completed());
         }
     }
+}
+
+/// Log a suspend (the boot clock ran on while `Instant` stood still) or a
+/// stall since the last frame; `clocks` holds its time on both.
+fn log_gaps(clocks: &mut (Instant, clock::BootInstant)) {
+    let (mono, boot) = (Instant::now(), clock::BootInstant::now());
+    let mono_gap = mono.duration_since(clocks.0);
+    let boot_gap = boot.since_boot().saturating_sub(clocks.1.since_boot());
+    let slept = boot_gap.saturating_sub(mono_gap);
+    if slept > Duration::from_secs(1) {
+        debug::event(format!("woke up: suspended about {:.1}s", slept.as_secs_f64()));
+    } else if mono_gap > Duration::from_secs(1) {
+        debug::event(format!("stall: {:.3}s since the last frame", mono_gap.as_secs_f64()));
+    }
+    *clocks = (mono, boot);
 }
 
 /// No screen: keep time, answer remote control, and announce the end.

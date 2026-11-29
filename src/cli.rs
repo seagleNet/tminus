@@ -23,6 +23,8 @@ pub const KEYS: &[(&str, &str)] = &[
     ("r", "restart (the current segment)"),
     ("h / ?", "show / hide this list of keys (q and esc close it too)"),
     ("d", "show / hide the debug panel (fps, timings, output, cpu, memory)"),
+    ("g", "show / hide 30s graphs and an effect timeline in the debug panel"),
+    ("w", "write a debug report (for bug reports) to ~/.local/state/tminus"),
     ("q / esc", "quit"),
 ];
 
@@ -33,6 +35,8 @@ pub const CLOCK_KEYS: &[(&str, &str)] = &[
     ("s", "switch title between large and small"),
     ("h / ?", "show / hide this list of keys (q and esc close it too)"),
     ("d", "show / hide the debug panel (fps, timings, output, cpu, memory)"),
+    ("g", "show / hide 30s graphs and an effect timeline in the debug panel"),
+    ("w", "write a debug report (for bug reports) to ~/.local/state/tminus"),
     ("q / esc", "quit"),
 ];
 
@@ -47,6 +51,8 @@ pub const DEMO_KEYS: &[(&str, &str)] = &[
     ("s", "switch title between large and small"),
     ("h / ?", "show / hide this list of keys (q and esc close it too)"),
     ("d", "show / hide the debug panel"),
+    ("g", "show / hide 30s graphs and an effect timeline in the debug panel"),
+    ("w", "write a debug report (for bug reports) to ~/.local/state/tminus"),
     ("q / esc", "quit, printing the chosen --theme and --effect"),
 ];
 
@@ -138,7 +144,7 @@ CLOCK: `t- --clock` shows the time of day instead, with the same effects, themes
 and fonts (--clock-format 12h, --hide-seconds, -d 1). With clock = true in the
 config, `t-` alone shows the clock and `t- 25m` still counts down.
 
-KEYS (with --clock only e, t, s, h, d and q):
+KEYS (with --clock only e, t, s, h, d, g, w and q):
   space / p    pause / resume
   e / enter    play another effect now
   n / b        next / previous segment of a sequence
@@ -149,6 +155,8 @@ KEYS (with --clock only e, t, s, h, d and q):
   r            restart (the current segment)
   h / ?        show / hide this list of keys (q and esc close it too)
   d            show / hide the debug panel (fps, timings, output, cpu, memory)
+  g            show / hide 30s graphs and an effect timeline in the debug panel
+  w            write a debug report (for bug reports) to ~/.local/state/tminus
   q / esc      quit (exit code 1 if the timer hadn't finished)
 
 REMOTE CONTROL: running timers can be listed, watched and steered from elsewhere,
@@ -174,7 +182,7 @@ pub struct Cli {
     /// How long to count down for. Several make a sequence (see below)
     #[arg(
         value_name = "DURATION",
-        required_unless_present_any = ["until", "clock", "list_effects", "list_themes", "demo"],
+        required_unless_present_any = ["until", "clock", "list_effects", "list_themes", "demo", "debug_report"],
         conflicts_with_all = ["until", "clock"],
         add = clap_complete::ArgValueCompleter::new(complete_duration)
     )]
@@ -446,6 +454,17 @@ pub struct Cli {
     /// List the available themes and exit
     #[arg(long)]
     pub list_themes: bool,
+
+    /// Build every effect from this seed instead of a random one, to replay
+    /// one from a debug report's event log (same size, theme and time shown)
+    #[arg(long, hide = true)]
+    pub effect_seed: Option<u64>,
+
+    /// Write a report for bug reports (system, terminal and what it answers,
+    /// command line, config) to ~/.local/state/tminus, print its path and
+    /// exit. The `w` key in the timer writes one with its live numbers too
+    #[arg(long)]
+    pub debug_report: bool,
 
     /// Browse themes and effects with a live preview (arrow keys; q prints
     /// the choice). The clock shows DURATION, else 25:00

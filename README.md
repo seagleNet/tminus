@@ -98,6 +98,15 @@ t- 25m --exit && notify-send "break time"
 | `r` | restart (the current segment) |
 | `h` / `?` | show / hide the keys popup |
 | `d` | show / hide the debug panel (fps, draw/present times, output, CPU, memory, key latency, tube cache) |
+| `g` | show / hide graphs of the last 30 seconds and an effect timeline in the debug panel |
+| `w` | write a debug report to `~/.local/state/tminus/` (system, terminal, command line, the panel's numbers and the last 30 seconds); attach it to bug reports |
+
+The report also holds the screen as text, the timer's state, the last 200 events (keys,
+effects, segment changes, resizes, remote commands, suspends) and an hour of per-minute
+numbers. If the timer won't start or looks wrong from the first frame, `t- --debug-report`
+writes one without the live parts and prints its path. If tminus crashes, it writes a
+`crash-*.txt` report there too, with the backtrace, and says where. Reports include your
+command line and config arguments, so glance over them before posting.
 | `q` / `esc` | quit |
 
 `t- --help` lists every option. **Exit codes:** `0` the countdown finished, `1`
