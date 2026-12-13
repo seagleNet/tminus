@@ -131,7 +131,7 @@ pub struct Scene<'a> {
     /// terminal's background.
     pub rest: Rgb,
     /// 0..1: how far the nixie tubes are back at rest after an effect, from
-    /// how it ended (`nixie::crossfade`).
+    /// how it ended (`pixels::crossfade`).
     pub rest_k: f32,
     /// Whether the nixie separator is dark now, with --blink (even seconds).
     pub blink_dark: bool,

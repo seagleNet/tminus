@@ -13,6 +13,7 @@ use crate::{
     effects::Effect,
     font::{Glyphs, NO_OWNER},
     glow::{blur, from_linear, is_light, kernel, mix, to_linear, to_rgb},
+    pixels::{behind, blend, encode, halves},
     scene::{Scene, TICK_FX},
     term::{Cell, Frame},
     theme::Rgb,
@@ -175,9 +176,6 @@ impl Style {
 }
 /// Steps of the crossfade when a digit changes.
 const FADE_STEPS: f32 = 8.0;
-/// After an effect, the tubes cross over to rest in this long.
-pub const REST_FADE: f64 = 0.6;
-
 const NEON: Rgb = Rgb::hex("#ff6e14");
 const NEON_HOT: Rgb = Rgb::hex("#ffdcaa");
 const UNLIT: Rgb = Rgb::hex("#5f5048");
@@ -1273,47 +1271,6 @@ pub fn under_effect<R>(sc: &Scene, f: &mut Frame, play: impl FnOnce(&mut Frame) 
     done
 }
 
-/// After an effect, blend the clock at rest (in `f`, nothing else drawn
-/// yet) from the effect's last frame (`from`, likewise), over the whole
-/// screen: wires, glass and whatever else it left. Its symbols fade out over
-/// the first half.
-pub fn crossfade(sc: &Scene, from: &Frame, f: &mut Frame) {
-    if (from.w, from.h) != (f.w, f.h) {
-        return;
-    }
-    let k = sc.rest_k;
-    let mix = |a, b| blend(a, b, k, sc.rest);
-    let (w, h) = (f.w, f.h);
-    for (x, y) in (0..h).flat_map(|y| (0..w).map(move |x| (x, y))) {
-        let (was, now) = (from.get(x, y), f.get(x, y));
-        // Text and braille at rest (a title, a small VFD) aren't pixels: they show as they are.
-        if was == now || now.is_some_and(|c| !"▀▄█ ".contains(c.ch)) {
-            continue;
-        }
-        let (a, b) = (halves(was), halves(now));
-        let (top, bottom) = (mix(a[0], b[0]), mix(a[1], b[1]));
-        f.set(
-            x,
-            y,
-            match was.filter(|c| !"▀▄█ ".contains(c.ch)) {
-                Some(g) if k < 0.5 => Some(Cell {
-                    fg: g.fg.lerp(bottom.or(top).unwrap_or(sc.rest), k * 2.0),
-                    bg: behind(top, bottom),
-                    ..g
-                }),
-                _ => encode(top, bottom),
-            },
-        );
-    }
-}
-
-/// The background of a symbol over pixels `top` and `bottom`: both, mixed
-/// (one cell has one), or none if either is empty, so it doesn't paint a
-/// block outside the glass.
-fn behind(top: Option<Rgb>, bottom: Option<Rgb>) -> Option<Rgb> {
-    Some(top?.lerp(bottom?, 0.5))
-}
-
 /// A cell's index in the canvas, and where it is on screen.
 type CellAt = (usize, (i32, i32));
 
@@ -1330,34 +1287,6 @@ fn slot_cells<'a>(sc: &'a Scene, nx: &'a Layout) -> impl Iterator<Item = (&'a Sl
             .collect();
         (slot, cells)
     })
-}
-
-/// A cell's upper and lower pixel (`None`: nothing drawn there).
-pub(crate) fn halves(c: Option<Cell>) -> [Option<Rgb>; 2] {
-    match c {
-        None => [None, None],
-        Some(c) => match c.ch {
-            '▀' => [Some(c.fg), c.bg],
-            '▄' => [c.bg, Some(c.fg)],
-            '█' => [Some(c.fg); 2],
-            _ => [c.bg; 2],
-        },
-    }
-}
-
-/// A cell showing pixels `top` and `bottom`.
-pub(crate) fn encode(top: Option<Rgb>, bottom: Option<Rgb>) -> Option<Cell> {
-    match (top, bottom) {
-        (Some(t), b) => Some(Cell {
-            ch: '▀', fg: t, bg: b
-        }),
-        (None, Some(b)) => Some(Cell {
-            ch: '▄',
-            fg: b,
-            bg: None,
-        }),
-        (None, None) => None,
-    }
 }
 
 /// What an effect drew over a tube's cells (row by row, `w` wide), as
@@ -1507,17 +1436,6 @@ fn separator(sc: &Scene, cells: &[CellAt], digits: f32, base: &Frame, rest: &Fra
         let ([a0, a1], [b0, b1]) = (halves(was), halves(rest.get(x, y)));
         f.set(x, y, encode(blend(a0, b0, k, sc.rest), blend(a1, b1, k, sc.rest)));
     }
-}
-
-/// Pixel `a` blended towards `b` by `k`. One drawn on one side only stays
-/// empty (the terminal's own background, maybe transparent) until it shows.
-fn blend(a: Option<Rgb>, b: Option<Rgb>, k: f32, rest: Rgb) -> Option<Rgb> {
-    if k >= 1.0 {
-        return b;
-    }
-    let c = a.unwrap_or(rest).lerp(b.unwrap_or(rest), k);
-    let shows = c.0.abs_diff(rest.0).max(c.1.abs_diff(rest.1)).max(c.2.abs_diff(rest.2)) > 2;
-    ((a.is_some() && b.is_some()) || (a.or(b).is_some() && shows)).then_some(c)
 }
 
 /// A tube as last lit under an effect: where (the layout's row, and the
@@ -2561,7 +2479,7 @@ mod tests {
         sc.rest_k = 0.0;
         let start = frame(&|f| {
             sc.draw_settled(f);
-            crossfade(&sc, &last, f);
+            crate::pixels::crossfade(&sc, &last, f);
         });
         assert!(start == last, "the crossfade starts where the effect ended");
     }

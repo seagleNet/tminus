@@ -19,7 +19,7 @@ use std::{cell::RefCell, collections::HashMap, rc::Rc};
 use crate::{
     font::{Glyphs, NO_OWNER},
     glow::{blur, from_linear, is_light, mix, rgbf, to_linear},
-    nixie::{encode, halves},
+    pixels::{encode, halves},
     scene::Scene,
     term::{Cell, Frame},
     theme::Rgb,
