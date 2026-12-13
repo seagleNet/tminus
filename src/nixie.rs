@@ -232,9 +232,11 @@ fn strokes(d: u8) -> Vec<Vec<Pt>> {
         }
         6 => six(),
         7 => vec![vec![(0.0, 0.0), (1.0, 0.0), (0.3, H)]],
+        // Two loops that touch (at 0.78): crossing, their turns were two
+        // rows a hair apart, and a waist hinted onto one became a bar.
         8 => vec![
             arc((0.5, 0.4), (0.38, 0.38), 0.0, 360.0, 40),
-            arc((0.5, 1.17), (0.45, 0.43), 0.0, 360.0, 48),
+            arc((0.5, 1.19), (0.45, 0.41), 0.0, 360.0, 48),
         ],
         // The 6 turned around.
         _ => six()
@@ -243,6 +245,148 @@ fn strokes(d: u8) -> Vec<Vec<Pt>> {
             .collect(),
     }
 }
+
+/// The digits drawn by hand for the smallest tubes in octants (10x16
+/// pixels, `MIN_FINE_TUBE_W`; rows 2-12): drawn from the wires they came
+/// out lumpy there (a candle for an 8, two-pixel knots in the 5, 6 and 9).
+/// So, as pixel artists clean up art shrunk to a few pixels, one-pixel
+/// wires all six pixels wide, flat four-pixel tops and bottoms, even
+/// stairs, the 9 the 6 turned around. Bigger tubes draw from `strokes`.
+const DRAWN: [[&str; 11]; 10] = [
+    [
+        "...####...",
+        "..#....#..",
+        "..#....#..",
+        "..#....#..",
+        "..#....#..",
+        "..#....#..",
+        "..#....#..",
+        "..#....#..",
+        "..#....#..",
+        "..#....#..",
+        "...####...",
+    ],
+    [
+        ".....#....",
+        ".....#....",
+        ".....#....",
+        ".....#....",
+        ".....#....",
+        ".....#....",
+        ".....#....",
+        ".....#....",
+        ".....#....",
+        ".....#....",
+        ".....#....",
+    ],
+    [
+        "...####...",
+        "..#....#..",
+        ".......#..",
+        ".......#..",
+        "......#...",
+        ".....#....",
+        "....#.....",
+        "...#......",
+        "..#.......",
+        "..#.......",
+        "..######..",
+    ],
+    [
+        "..######..",
+        "......#...",
+        ".....#....",
+        "....#.....",
+        "....###...",
+        ".......#..",
+        ".......#..",
+        ".......#..",
+        ".......#..",
+        "..#....#..",
+        "...####...",
+    ],
+    [
+        "......#...",
+        ".....##...",
+        ".....##...",
+        "....#.#...",
+        "....#.#...",
+        "...#..#...",
+        "...#..#...",
+        "..######..",
+        "......#...",
+        "......#...",
+        "......#...",
+    ],
+    [
+        "..######..",
+        "..#.......",
+        "..#.......",
+        "..#.......",
+        "..#####...",
+        ".......#..",
+        ".......#..",
+        ".......#..",
+        ".......#..",
+        "..#....#..",
+        "...####...",
+    ],
+    [
+        ".....##...",
+        "....#.....",
+        "...#......",
+        "..#.......",
+        "..#.......",
+        "..#####...",
+        "..#....#..",
+        "..#....#..",
+        "..#....#..",
+        "..#....#..",
+        "...####...",
+    ],
+    [
+        "..######..",
+        ".......#..",
+        "......#...",
+        "......#...",
+        ".....#....",
+        ".....#....",
+        ".....#....",
+        "....#.....",
+        "....#.....",
+        "...#......",
+        "...#......",
+    ],
+    [
+        "...####...",
+        "..#....#..",
+        "..#....#..",
+        "..#....#..",
+        "..#....#..",
+        "...####...",
+        "..#....#..",
+        "..#....#..",
+        "..#....#..",
+        "..#....#..",
+        "...####...",
+    ],
+    [
+        "...####...",
+        "..#....#..",
+        "..#....#..",
+        "..#....#..",
+        "..#....#..",
+        "...#####..",
+        ".......#..",
+        ".......#..",
+        "......#...",
+        ".....#....",
+        "...##.....",
+    ],
+];
+
+/// Where `DRAWN` goes in a tube: its size in pixels and its first row.
+const DRAWN_AT: (usize, usize, usize) = (10, 16, 2);
 
 /// The wire of symbol `c` (letters after the IN-15's: tall, full width,
 /// upright sides), as polylines like `strokes`.
@@ -455,25 +599,82 @@ fn seg_dist(p: Pt, a: Pt, b: Pt) -> f32 {
     (p.0 - a.0 - t * dx).hypot(p.1 - a.1 - t * dy)
 }
 
-/// Move vertical and horizontal wires onto pixel centers. Between two
-/// pixels a thin wire lights both at half strength and never gets the hot
-/// core that curves (which cross pixel centers somewhere) have.
-fn snap(line: &[Pt], s: f32, v0: f32) -> Vec<Pt> {
-    let center = |u: f32, off: f32| (((u + off) * s).floor() + 0.5) / s - off;
-    let mut out = line.to_vec();
-    #[allow(clippy::float_cmp, reason = "exactly straight as written in `strokes`")]
-    for i in 0..line.len().saturating_sub(1) {
-        let (a, b) = (line[i], line[i + 1]);
-        if a.0 == b.0 {
-            out[i].0 = center(a.0, PAD);
-            out[i + 1].0 = out[i].0;
+/// Hint a symbol's wires (`lines`, `s` pixels a unit) like a font hinter:
+/// vertical and horizontal wires, and where curves turn (a 0's top and
+/// sides, a 3's bottom), go onto pixel centers, and the points between
+/// move along in proportion, per axis (TrueType's IUP). Between two pixels
+/// a thin wire lights both at half strength: two dim rows where the curve
+/// runs flat, beside the hot single row of a wire that sits on one.
+fn hint(lines: &[Vec<Pt>], s: f32, v0: f32) -> Vec<Vec<Pt>> {
+    let warp_x = warp(lines, |p| p.0, s, PAD);
+    let warp_y = warp(lines, |p| p.1, s, v0);
+    lines
+        .iter()
+        .map(|l| l.iter().map(|&(x, y)| (warp_x(x), warp_y(y))).collect())
+        .collect()
+}
+
+/// The hinting along one axis (`at` reads it): where a wire is straight
+/// across it or a line turns back on it (an extreme, `turns_at`), the
+/// nearest pixel center, linear between those.
+fn warp(lines: &[Vec<Pt>], at: impl Fn(Pt) -> f32, s: f32, off: f32) -> impl Fn(f32) -> f32 {
+    let center = |u: f32| (((u + off) * s).floor() + 0.5) / s - off;
+    let mut marks: Vec<f32> = lines.iter().flat_map(|l| turns_at(l, &at)).collect();
+    marks.sort_by(f32::total_cmp);
+    // Marks less than a pixel apart are one: all go on the pixel center
+    // nearest their middle, and what's between them with them. An 8's two
+    // loops then meet on one row (else the waist was two half rows, or a
+    // jumble in octants). Split only by gaps, so mirrored marks group alike.
+    let mut anchors: Vec<(f32, f32)> = Vec::new();
+    let mut i = 0;
+    while i < marks.len() {
+        let mut j = i + 1;
+        while j < marks.len() && marks[j] - marks[j - 1] < 1.0 / s {
+            j += 1;
         }
-        if a.1 == b.1 {
-            out[i].1 = center(a.1, v0);
-            out[i + 1].1 = out[i].1;
+        let t = center(marks[i].midpoint(marks[j - 1]));
+        anchors.push((marks[i], t));
+        if marks[j - 1] - marks[i] > 1e-6 {
+            anchors.push((marks[j - 1], t));
+        }
+        i = j;
+    }
+    move |u: f32| {
+        let i = anchors.partition_point(|&(a, _)| a <= u);
+        match (i.checked_sub(1).map(|j| anchors[j]), anchors.get(i)) {
+            (Some((a, ta)), Some(&(b, tb))) => ta + (u - a) * (tb - ta) / (b - a),
+            (Some((a, ta)), None) | (None, Some(&(a, ta))) => u + ta - a,
+            (None, None) => u,
         }
     }
-    out
+}
+
+/// Where `line` turns back along an axis (`at`), runs straight across it,
+/// or ends: points both neighbors are on the same side of, or level with
+/// one, and an open line's ends. A closed line (a 0) wraps around.
+fn turns_at(line: &[Pt], at: impl Fn(Pt) -> f32) -> Vec<f32> {
+    let closed = line.len() > 2 && {
+        let (a, b) = (line[0], line[line.len() - 1]);
+        (a.0 - b.0).abs() < 1e-4 && (a.1 - b.1).abs() < 1e-4
+    };
+    let pts = if closed { &line[..line.len() - 1] } else { line };
+    let n = pts.len();
+    (0..n)
+        .filter_map(|i| {
+            let v = at(pts[i]);
+            let (prev, next) = if closed {
+                (at(pts[(i + n - 1) % n]), at(pts[(i + 1) % n]))
+            } else if i == 0 || i == n - 1 {
+                // An open line's ends: where it ends (a 1's top and foot: else
+                // the end falls between two pixels and neither is lit full).
+                return Some(v);
+            } else {
+                (at(pts[i - 1]), at(pts[i + 1]))
+            };
+            let (a, b) = (v - prev, v - next);
+            (a * b > 0.0 || a.abs() < 1e-6 || b.abs() < 1e-6).then_some(v)
+        })
+        .collect()
 }
 
 /// Glow allowed at pixel `p` of `n` (`s` pixels per unit): none at the edges.
@@ -630,6 +831,9 @@ struct Cathodes {
     /// For each pixel: what each cathode does to it, from `dist` (fixed for
     /// a tube size, so frames only weigh these by how lit each cathode is).
     shade: Vec<Shade>,
+    /// Small tubes in octants: for each pixel, the cathodes (bits) whose
+    /// wire lights it (`fine_pixels`); empty in half-block tubes.
+    fine: Vec<u16>,
 }
 
 impl Field {
@@ -706,6 +910,35 @@ impl Field {
         })
     }
 
+    /// The glow beside a straight wire in this tube size, by distance from
+    /// it (units): what a wire's glow is at least, everywhere around it. The
+    /// glow is the wire blurred, so crossings get more, but an end got only
+    /// half, as if cut off; a real tube's glow wraps around the wire's end.
+    fn sleeve(&self) -> impl Fn(f32) -> f32 {
+        let (w, h, s) = (self.w, self.h, self.s);
+        let x0 = w / 2;
+        let core: Vec<[f32; 1]> = (0..w * h)
+            .map(|j| {
+                let d = ((j % w) as f32 - x0 as f32).abs() / s;
+                [cover(d, STROKE.max(1.0 / s), 1.0 / s)]
+            })
+            .collect();
+        let row = h / 2 * w;
+        let side: Vec<f32> = halo(&core, w, h, s, GLOW_R, true)[row + x0..row + w]
+            .iter()
+            .map(|&[g]| g)
+            .collect();
+        move |d: f32| {
+            let at = d.max(0.0) * s;
+            let i = at as usize;
+            match (side.get(i), side.get(i + 1)) {
+                (Some(&a), Some(&b)) => a + (b - a) * at.fract(),
+                (Some(&a), None) => a,
+                _ => 0.0,
+            }
+        }
+    }
+
     /// The cathodes of `group` in this tube size.
     fn cathodes(&self, group: Group) -> Rc<Cathodes> {
         if let Some((_, c)) = self.groups.borrow().iter().find(|(g, _)| *g == group) {
@@ -728,12 +961,25 @@ impl Field {
             Some((cx, cy, k)) => (cx + (x - 0.5) * k, cy + (y - FINE_BOX_H * 0.5) * k),
             None => (x, y),
         };
+        let mut steps: Vec<Vec<Stair>> = Vec::new();
         let segs: Vec<Vec<(Pt, Pt)>> = (0..group.symbols().len() as u8)
             .map(|k| {
-                group
+                let lines: Vec<Vec<Pt>> = group
                     .strokes(k)
                     .iter()
-                    .map(|l| snap(&l.iter().copied().map(shrink).collect::<Vec<_>>(), s, v0))
+                    .map(|l| l.iter().copied().map(shrink).collect())
+                    .collect();
+                let mut lines = hint(&lines, s, v0);
+                if self.m == 2 {
+                    let pixels = || lines.iter().flatten().map(|&p| pixel_of(p, s, v0));
+                    let bounds = [
+                        pixels().fold((isize::MAX, isize::MAX), |a, p| (a.0.min(p.0), a.1.min(p.1))),
+                        pixels().fold((isize::MIN, isize::MIN), |a, p| (a.0.max(p.0), a.1.max(p.1))),
+                    ];
+                    steps.push(lines.iter_mut().flat_map(|l| even_slopes(l, bounds, s, v0)).collect());
+                }
+                lines
+                    .iter()
                     .flat_map(|l| l.windows(2).map(|p| (p[0], p[1])).collect::<Vec<_>>())
                     .collect()
             })
@@ -764,15 +1010,26 @@ impl Field {
                 });
             }
         }
+        let sleeve = self.sleeve();
         for k in 0..11 {
             let core: Vec<[f32; 1]> = shade.iter().map(|p| [p.core[k]]).collect();
             if core.iter().any(|&[c]| c > 0.0) {
-                for (p, [g]) in shade.iter_mut().zip(halo(&core, self.w, self.h, s, GLOW_R, true)) {
-                    p.halo[k] = g;
+                for ((p, [g]), d) in shade
+                    .iter_mut()
+                    .zip(halo(&core, self.w, self.h, s, GLOW_R, true))
+                    .zip(&dist)
+                {
+                    p.halo[k] = g.max(sleeve(d[k]));
                 }
             }
         }
-        let c = Rc::new(Cathodes { dist, shade });
+        let fine = if self.m == 2 {
+            let drawn = group == Group::Digits && (self.w, self.h) == (DRAWN_AT.0, DRAWN_AT.1);
+            fine_pixels(self, &segs, &steps, drawn, &dist)
+        } else {
+            Vec::new()
+        };
+        let c = Rc::new(Cathodes { dist, shade, fine });
         self.groups.borrow_mut().push((group, c.clone()));
         c
     }
@@ -990,6 +1247,11 @@ fn sized(lines: &[Line], tube_w: usize, style: Style) -> Glyphs {
         for py in 0..rows * 2 * m {
             for px in 0..slot.w * m {
                 let on = match slot.lamp {
+                    // Octants: the pixels the tube shows (`fine_pixels`), so effects end on them.
+                    Lamp::Tube { group, k, comma } if m == 2 => {
+                        let bits = field.cathodes(group).fine[py * field.w + px];
+                        bits >> k & 1 == 1 || comma && bits >> COMMA_I & 1 == 1
+                    }
                     Lamp::Tube { group, k, comma } => {
                         let d = &field.cathodes(group).dist[py * field.w + px];
                         d[usize::from(k)] < thr || comma && d[COMMA_I] < thr
@@ -1808,15 +2070,20 @@ fn fine_cells(
     let lit = |x: usize, y: usize| match (slot.lamp, cath) {
         (Lamp::Colon, _) => colon_lit && field.colon_dist(style.separator, w, x, y) < thr,
         // Mid-fade the new symbol takes over (no blending in two colors).
-        (_, Some(cath)) => (0..11).any(|k| on[k] >= 0.5 && cath.dist[y * field.w + x][k] < thr),
+        (_, Some(cath)) => {
+            let bits = (0..11).filter(|&k| on[k] >= 0.5).fold(0u16, |b, k| b | 1 << k);
+            cath.fine[y * field.w + x] & bits != 0
+        }
         (_, None) => false,
     };
+    let h = nx.rows * 4;
+    let px: Vec<bool> = (0..w * h).map(|j| lit(j % w, j / w)).collect();
     let wire = c.wire.lerp(c.hot, 0.35);
     let mut cells = Vec::with_capacity(nx.rows * slot.w);
     for row in 0..nx.rows {
         for col in 0..slot.w {
             let bits = (0..8)
-                .filter(|&k| lit(col * 2 + k % 2, row * 4 + k / 2))
+                .filter(|&k| px[(row * 4 + k / 2) * w + col * 2 + k % 2])
                 .fold(0usize, |m, k| m | 1 << k);
             cells.push((bits != 0).then(|| Cell {
                 ch: octant(bits),
@@ -1826,6 +2093,258 @@ fn fine_cells(
         }
     }
     cells
+}
+
+/// The pixel (column, row) that point `p` falls in.
+fn pixel_of(p: Pt, s: f32, v0: f32) -> (isize, isize) {
+    (((p.0 + PAD) * s).floor() as isize, ((p.1 + v0) * s).floor() as isize)
+}
+
+/// Whether wire `a`-`b` is a slanted straight line long enough to step
+/// (3 pixels or more along it): in octants those are drawn as `stairs`.
+fn slanted(a: Pt, b: Pt, s: f32, v0: f32) -> bool {
+    let ((ax, ay), (bx, by)) = (pixel_of(a, s, v0), pixel_of(b, s, v0));
+    ax != bx && ay != by && (bx - ax).abs().max((by - ay).abs()) >= 3
+}
+
+/// Steps of a line `n` pixels long across `r` columns (or rows), `n >= r`,
+/// that pixel art calls clean: all the same length ("pixel art loves lines
+/// that have the same stairs"), or strictly alternating (1,2,1,2).
+fn even_steps(n: isize, r: isize) -> bool {
+    r > 0 && (n % r == 0 || (2 * n) % r == 0 && (2 * n / r) % 2 == 1)
+}
+
+/// One stair (a slanted wire in octants): its end pixels, and whether it's
+/// steep (one run a column) or not (one run a row). A corner's pixel is
+/// both the bar's and the stairs': the eye counts it in the first step.
+type Stair = ([(isize, isize); 2], bool);
+
+/// Slanted wire `i` of `line` (to `i + 1`), if it's `slanted`, and for
+/// each end whether it may move a pixel sideways: its line's own end, or a
+/// corner with a bar across the stairs, which slides along the bar (the
+/// 7's top, the 2's foot, the 4's crossbar).
+fn stair(line: &[Pt], i: usize, s: f32, v0: f32) -> Option<(Stair, [bool; 2])> {
+    let (a, b) = (line[i], line[i + 1]);
+    if !slanted(a, b, s, v0) {
+        return None;
+    }
+    let ends = [pixel_of(a, s, v0), pixel_of(b, s, v0)];
+    let steep = (ends[1].1 - ends[0].1).abs() >= (ends[1].0 - ends[0].0).abs();
+    let free = [(i, i.checked_sub(1)), (i + 1, Some(i + 2).filter(|&o| o < line.len()))].map(|(e, other)| {
+        other.is_none_or(|o| {
+            let (p, q) = (line[e], line[o]);
+            if steep {
+                (p.1 - q.1).abs() < 1e-4
+            } else {
+                (p.0 - q.0).abs() < 1e-4
+            }
+        })
+    });
+    Some(((ends, steep), free))
+}
+
+/// Length along and across stairs, both counted in pixels.
+fn stair_size((ends, steep): Stair) -> (isize, isize) {
+    let (dx, dy) = ((ends[1].0 - ends[0].0).abs(), (ends[1].1 - ends[0].1).abs());
+    if steep { (dy + 1, dx + 1) } else { (dx + 1, dy + 1) }
+}
+
+/// Give the slanted wires of `line` steps all alike by moving a free end
+/// (`stair`) a pixel sideways, unless they're clean already (`even_steps`), within the symbol's pixels
+/// (`bounds`: its first and last column and row), and return them as
+/// stairs. A corner with a bar along the stairs (an N's) would bend that
+/// bar, so it stays; what a pixel can't fix keeps its steps (`stairs`
+/// spreads them evenly).
+fn even_slopes(line: &mut [Pt], bounds: [(isize, isize); 2], s: f32, v0: f32) -> Vec<Stair> {
+    let mut out = Vec::new();
+    for i in 0..line.len().saturating_sub(1) {
+        let Some(((mut ends, steep), free)) = stair(line, i, s, v0) else {
+            continue;
+        };
+        let (n, r) = stair_size((ends, steep));
+        // Moving an end away from the other widens the stairs.
+        let away = |end: usize| {
+            let from = ends[1 - end];
+            if steep {
+                ends[end].0 - from.0
+            } else {
+                ends[end].1 - from.1
+            }
+            .signum()
+        };
+        let inside = |end: usize, dr: isize| {
+            let (v, lo, hi) = if steep {
+                (ends[end].0, bounds[0].0, bounds[1].0)
+            } else {
+                (ends[end].1, bounds[0].1, bounds[1].1)
+            };
+            (lo..=hi).contains(&(v + away(end) * dr))
+        };
+        let fix = (!even_steps(n, r))
+            .then(|| {
+                [(1, 1), (0, 1), (1, -1), (0, -1)].into_iter().find(|&(end, dr)| {
+                    // Only for steps all alike: alternating ones change every step, and
+                    // the spread `stairs` makes keeps the slope with one odd step.
+                    free[end] && inside(end, dr) && r + dr >= 2 && n >= r + dr && n % (r + dr) == 0
+                })
+            })
+            .flatten();
+        if let Some((end, dr)) = fix {
+            let shift = away(end) * dr;
+            if steep {
+                line[i + end].0 += shift as f32 / s;
+                ends[end].0 += shift;
+            } else {
+                line[i + end].1 += shift as f32 / s;
+                ends[end].1 += shift;
+            }
+        }
+        out.push((ends, steep));
+    }
+    out
+}
+
+/// The pixels of stairs between `ends`: one run a column (a row, if not
+/// `steep`), runs as even as the length allows, longer ones spread alike.
+fn stairs((ends, steep): Stair) -> Vec<(isize, isize)> {
+    let [(ax, ay), (bx, by)] = ends;
+    let (along, across) = if steep { (by - ay, bx - ax) } else { (bx - ax, by - ay) };
+    let (n, r) = (along.abs() + 1, across.abs() + 1);
+    let (sa, sc) = (along.signum(), across.signum());
+    let start = |c: isize| (2 * c * n + r) / (2 * r);
+    (0..r)
+        .flat_map(|c| {
+            (start(c)..start(c + 1)).map(move |t| {
+                let (u, v) = (sa * t, sc * c);
+                if steep { (ax + v, ay + u) } else { (ax + u, ay + v) }
+            })
+        })
+        .collect()
+}
+
+/// The pixels each cathode lights in an octant tube: within half a pixel
+/// of its curves and bars, its slanted wires as `stairs`, then `thin`; or
+/// with `drawn`, the digits as `DRAWN`.
+fn fine_pixels(
+    field: &Field,
+    segs: &[Vec<(Pt, Pt)>],
+    steps: &[Vec<Stair>],
+    drawn: bool,
+    dist: &[[f32; 11]],
+) -> Vec<u16> {
+    let (w, h, s, v0) = (field.w, field.h, field.s, field.v0);
+    // Within half a pixel: a centered wire lights one pixel, not two.
+    let thr = (STROKE / 2.0).max(0.5 / s);
+    let mut out = vec![0u16; w * h];
+    for k in 0..11 {
+        if let Some(rows) = DRAWN.get(k).filter(|_| drawn) {
+            for (y, row) in rows.iter().enumerate() {
+                for (x, c) in row.bytes().enumerate() {
+                    out[(DRAWN_AT.2 + y) * w + x] |= u16::from(c == b'#') << k;
+                }
+            }
+            continue;
+        }
+        let lines = segs.get(k).map_or(&[][..], Vec::as_slice);
+        let rest: Vec<_> = lines.iter().filter(|&&(a, b)| !slanted(a, b, s, v0)).collect();
+        let mut px: Vec<bool> = (0..w * h)
+            .map(|j| {
+                let p = ((j % w) as f32 + 0.5) / s - PAD;
+                let q = ((j / w) as f32 + 0.5) / s - v0;
+                // The digits' comma: a dot, no wires (letters have a K there).
+                if k == COMMA_I && segs.len() <= COMMA_I {
+                    dist[j][k] < thr
+                } else {
+                    rest.iter().any(|&&(a, b)| seg_dist((p, q), a, b) < thr)
+                }
+            })
+            .collect();
+        for &(ends, steep) in steps.get(k).map_or(&[][..], Vec::as_slice) {
+            for (x, y) in stairs((ends, steep)) {
+                if x >= 0 && y >= 0 && (x as usize) < w && (y as usize) < h {
+                    px[y as usize * w + x as usize] = true;
+                }
+            }
+        }
+        thin(&mut px, w, h, |x, y| dist[y * w + x][k]);
+        for (o, &p) in out.iter_mut().zip(&px) {
+            *o |= u16::from(p) << k;
+        }
+    }
+    out
+}
+
+/// Thin one-pixel wires the pixel artist's way: where a line steps, the
+/// pixel in the step's corner, lit beside and above (or below) it, is a
+/// lump ("don't surround a row of pixels with bigger ones"). It goes if
+/// it's farther off the wire (`dist`) than both, so a wire's own corner
+/// (a 5's, an E's) stays, and only if the wire stays in one piece.
+fn thin(px: &mut [bool], w: usize, h: usize, dist: impl Fn(usize, usize) -> f32) {
+    // The eight neighbors in order around the pixel.
+    const RING: [(isize, isize); 8] = [(-1, -1), (0, -1), (1, -1), (1, 0), (1, 1), (0, 1), (-1, 1), (-1, 0)];
+    let at = |px: &[bool], x: isize, y: isize| {
+        x >= 0 && y >= 0 && (x as usize) < w && (y as usize) < h && px[y as usize * w + x as usize]
+    };
+    // Until nothing changes: taking one pixel off can leave the next a lump.
+    let mut changed = true;
+    while changed {
+        changed = false;
+        for (x, y) in (0..h).flat_map(|y| (0..w).map(move |x| (x, y))) {
+            if !px[y * w + x] {
+                continue;
+            }
+            let (xi, yi) = (x as isize, y as isize);
+            let d = dist(x, y);
+            let corner = [-1, 1].iter().any(|&dx| {
+                [-1, 1].iter().any(|&dy| {
+                    at(px, xi + dx, yi)
+                        && at(px, xi, yi + dy)
+                        && d > dist((xi + dx) as usize, y)
+                        && d > dist(x, (yi + dy) as usize)
+                })
+            });
+            // Its lit neighbors must still touch each other without it: one
+            // group, joined around the ring (a side and the next side touch
+            // diagonally).
+            let ring: Vec<bool> = RING.iter().map(|&(dx, dy)| at(px, xi + dx, yi + dy)).collect();
+            let mut group = [usize::MAX; 8];
+            let mut groups = 0;
+            for start in (0..8).filter(|&i| ring[i]) {
+                if group[start] != usize::MAX {
+                    continue;
+                }
+                let mut todo = vec![start];
+                group[start] = groups;
+                while let Some(i) = todo.pop() {
+                    let next = [(i + 1) % 8, (i + 7) % 8];
+                    let diag = if i % 2 == 1 {
+                        vec![(i + 2) % 8, (i + 6) % 8]
+                    } else {
+                        vec![]
+                    };
+                    for j in next.into_iter().chain(diag) {
+                        if ring[j] && group[j] == usize::MAX {
+                            group[j] = groups;
+                            todo.push(j);
+                        }
+                    }
+                }
+                groups += 1;
+            }
+            // And the unlit ones around it one stretch reaching a side of it
+            // (runs of unlit neighbors around the ring, those with a side), or
+            // taking it off leaves a dark hole in the wire.
+            let open = (0..8)
+                .filter(|&i| !ring[i] && ring[(i + 7) % 8])
+                .filter(|&i| (i..i + 8).take_while(|&j| !ring[j % 8]).any(|j| j % 2 == 1))
+                .count();
+            let open = if ring.iter().all(|&l| !l) { 1 } else { open };
+            if corner && groups <= 1 && open == 1 {
+                px[y * w + x] = false;
+                changed = true;
+            }
+        }
+    }
 }
 
 /// The octant character for pixels `bits`, widened by a pixel where that
@@ -2233,6 +2752,295 @@ mod tests {
     }
 
     #[test]
+    fn curves_turn_on_pixels() {
+        // Where a curve runs flat (a 0's top, bottom and sides, the 2's top,
+        // the 3's, 6's and 8's bottoms), a cross-section through it peaks
+        // on a full-strength pixel with the same soft edge on both sides,
+        // like a straight wire, at every size, also in octants.
+        let mut bad = Vec::new();
+        for (m, sizes) in [(1, MIN_TUBE_W..40), (2, MIN_FINE_TUBE_W..SMALL_TUBE_W)] {
+            for tube_w in sizes {
+                let f = Field::new(tube_w, tube_rows(tube_w), false, m);
+                let c = f.cathodes(Group::Digits);
+                let lines = |d: u8| {
+                    let at = |u: f32| (u * f.s) as usize;
+                    // A column (or row, `upright` false) across the wire, and the part of it to search.
+                    let (x, y) = (at(0.5 + PAD), at(0.8 + f.v0));
+                    match d {
+                        0 => vec![(x, 0..y, true), (x, y..f.h, true), (y, 0..x, false), (y, x..f.w, false)],
+                        2 => vec![(x, 0..at(0.3 + f.v0), true)],
+                        _ => vec![(x, at(1.3 + f.v0)..f.h, true)],
+                    }
+                };
+                for d in [0, 2, 3, 6, 8] {
+                    for (mid, range, upright) in lines(d) {
+                        // The line beside it too: a 0 an even number of pixels wide has a flat top two pixels long.
+                        let best = (mid - 1..=mid + 1)
+                            .map(|across| {
+                                let core = |i: usize| {
+                                    let j = if upright { i * f.w + across } else { across * f.w + i };
+                                    c.shade[j].core[usize::from(d)]
+                                };
+                                let peak = range
+                                    .clone()
+                                    .max_by(|&a, &b| core(a).total_cmp(&core(b)))
+                                    .expect("pixels");
+                                (core(peak), core(peak - 1), core(peak + 1))
+                            })
+                            .max_by(|a, b| (a.0 - (a.1 - a.2).abs()).total_cmp(&(b.0 - (b.1 - b.2).abs())))
+                            .expect("lines");
+                        let (top, lo, hi) = best;
+                        if !(top > 0.9 && (lo - hi).abs() < 0.2) {
+                            bad.push(format!(
+                                "tube {tube_w} (x{m}): the {d}'s curve in {range:?} peaks at {top} ({lo} {hi})"
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+        assert!(
+            bad.is_empty(),
+            "{} curves off the pixels:\n{}",
+            bad.len(),
+            bad.join("\n")
+        );
+    }
+
+    #[test]
+    fn octant_wires_have_no_lumps() {
+        // In octants a pixel is lit or not, picked within half a pixel of the
+        // wire: where a line steps, that can light the corner pixel too.
+        // `thin` takes those off, and only those: no wire breaks apart and
+        // no loop opens (the same pieces and holes).
+        let regions = |px: &[bool], w: usize, h: usize, lit: bool| {
+            // Lit pixels join corner to corner, unlit ones only side to side.
+            let steps: &[(isize, isize)] = if lit {
+                &[(-1, -1), (0, -1), (1, -1), (-1, 0), (1, 0), (-1, 1), (0, 1), (1, 1)]
+            } else {
+                &[(0, -1), (-1, 0), (1, 0), (0, 1)]
+            };
+            let mut seen = vec![false; px.len()];
+            let mut n = 0;
+            for j in (0..px.len()).filter(|&j| px[j] == lit) {
+                if seen[j] {
+                    continue;
+                }
+                n += 1;
+                let mut todo = vec![j];
+                seen[j] = true;
+                while let Some(i) = todo.pop() {
+                    let (x, y) = ((i % w) as isize, (i / w) as isize);
+                    for (dx, dy) in steps {
+                        let (nx, ny) = (x + dx, y + dy);
+                        if nx >= 0 && ny >= 0 && (nx as usize) < w && (ny as usize) < h {
+                            let k = ny as usize * w + nx as usize;
+                            if px[k] == lit && !seen[k] {
+                                seen[k] = true;
+                                todo.push(k);
+                            }
+                        }
+                    }
+                }
+            }
+            n
+        };
+        let shape = |px: &[bool], w: usize, h: usize| (regions(px, w, h, true), regions(px, w, h, false));
+        let mut lumps_before = 0;
+        for tube_w in MIN_FINE_TUBE_W..SMALL_TUBE_W {
+            let f = Field::new(tube_w, tube_rows(tube_w), false, 2);
+            let thr = (STROKE / 2.0).max(0.5 / f.s);
+            let (w, h) = (f.w, f.h);
+            for group in [Group::Digits, Group::Letters(0), Group::Letters(1), Group::Letters(2)] {
+                let c = f.cathodes(group);
+                for (k, name) in group.symbols().chars().enumerate() {
+                    let dist = |x: usize, y: usize| c.dist[y * w + x][k];
+                    let lumps = |px: &[bool]| {
+                        (0..w * h)
+                            .filter(|&j| px[j])
+                            .filter(|&j| {
+                                let (x, y) = (j % w, j / w);
+                                [(x.wrapping_sub(1), x > 0), (x + 1, x + 1 < w)]
+                                    .iter()
+                                    .any(|&(ax, okx)| {
+                                        [(y.wrapping_sub(1), y > 0), (y + 1, y + 1 < h)]
+                                            .iter()
+                                            .any(|&(by, oky)| {
+                                                okx && oky
+                                                    && px[y * w + ax]
+                                                    && px[by * w + x]
+                                                    && !px[by * w + ax]
+                                                    && dist(x, y) > dist(ax, y)
+                                                    && dist(x, y) > dist(x, by)
+                                            })
+                                    })
+                            })
+                            // One that joins two parts of the wire (a Q's tail to its ring) or closes a loop stays.
+                            .filter(|&j| {
+                                let mut without = px.to_vec();
+                                without[j] = false;
+                                shape(&without, w, h) == shape(px, w, h)
+                            })
+                            .count()
+                    };
+                    let mut px: Vec<bool> = (0..w * h).map(|j| dist(j % w, j / w) < thr).collect();
+                    let before = shape(&px, w, h);
+                    lumps_before += lumps(&px);
+                    thin(&mut px, w, h, dist);
+                    assert_eq!(shape(&px, w, h), before, "tube {tube_w}: {name} broke apart");
+                    assert_eq!(lumps(&px), 0, "tube {tube_w}: {name} keeps lumps");
+                    // What the tube shows: thinned, with stairs for the slanted wires.
+                    let shown: Vec<bool> = c.fine.iter().map(|b| b >> k & 1 == 1).collect();
+                    assert_eq!(shape(&shown, w, h), before, "tube {tube_w}: {name} shows broken");
+                    // Drawn digits (`DRAWN`) have square corners where the wires
+                    // round off: what the wire calls a lump there is a corner.
+                    let drawn = group == Group::Digits && (w, h) == (DRAWN_AT.0, DRAWN_AT.1);
+                    if !drawn {
+                        assert_eq!(lumps(&shown), 0, "tube {tube_w}: {name} shows lumps");
+                    }
+                }
+            }
+        }
+        assert!(lumps_before > 0, "nothing to thin: the test looks at the wrong pixels");
+    }
+
+    #[test]
+    fn octant_slants_step_evenly() {
+        // The 7's slanted wire in octants: steps all the same length, or
+        // strictly alternating, at every size (its foot and its corner with
+        // the top bar may move a pixel for that).
+        for tube_w in MIN_FINE_TUBE_W..SMALL_TUBE_W {
+            let f = Field::new(tube_w, tube_rows(tube_w), false, 2);
+            let c = f.cathodes(Group::Digits);
+            let lit = |x: usize, y: usize| c.fine[y * f.w + x] >> 7 & 1 == 1;
+            let rows: Vec<Vec<usize>> = (0..f.h).map(|y| (0..f.w).filter(|&x| lit(x, y)).collect()).collect();
+            // Below the top bar (the first row with more than one pixel lit).
+            let bar = rows.iter().position(|r| r.len() > 1).expect("a top bar");
+            // From the bar's last pixel, where the stairs start (the eye
+            // counts it in the first step), down its slanted wire.
+            let last = *rows[bar].last().expect("a pixel");
+            let xs: Vec<usize> = std::iter::once(last)
+                .chain(rows[bar + 1..].iter().filter(|r| !r.is_empty()).map(|r| r[0]))
+                .collect();
+            let mut runs: Vec<usize> = Vec::new();
+            for (i, x) in xs.iter().enumerate() {
+                if i > 0 && xs[i - 1] == *x {
+                    *runs.last_mut().expect("a run") += 1;
+                } else {
+                    runs.push(1);
+                }
+            }
+            let same = |runs: &[usize]| runs.iter().all(|&r| r == runs[0]);
+            let alternating =
+                runs.windows(2).all(|w| w[0].abs_diff(w[1]) == 1) && runs.windows(3).all(|w| w[0] == w[2]);
+            // A length no pixel's move makes even (17 is prime) keeps one odd
+            // step, in the very middle, where it shows least.
+            let mid = runs.len() / 2;
+            let odd_middle = runs.len() % 2 == 1
+                && same(&[&runs[..mid], &runs[mid + 1..]].concat())
+                && runs[mid].abs_diff(runs[0]) == 1;
+            assert!(
+                same(&runs) || alternating || odd_middle,
+                "tube {tube_w}: the 7 steps {runs:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_eights_loops_meet_on_one_row() {
+        // Down the middle of an 8: its top, its waist and its bottom, each
+        // one pixel (or one bright core) tall, in octants and half blocks.
+        for (m, sizes) in [(1, MIN_TUBE_W..40), (2, MIN_FINE_TUBE_W..SMALL_TUBE_W)] {
+            for tube_w in sizes {
+                let f = Field::new(tube_w, tube_rows(tube_w), false, m);
+                let c = f.cathodes(Group::Digits);
+                let lit = |x: usize, y: usize| {
+                    let j = y * f.w + x;
+                    if m == 2 {
+                        c.fine[j] >> 8 & 1 == 1
+                    } else {
+                        c.shade[j].core[8] > 0.75
+                    }
+                };
+                // The middle column, or both middle ones in an even width.
+                let middle = if f.w % 2 == 1 {
+                    f.w / 2..f.w / 2 + 1
+                } else {
+                    f.w / 2 - 1..f.w / 2 + 1
+                };
+                for x in middle {
+                    let col: Vec<bool> = (0..f.h).map(|y| lit(x, y)).collect();
+                    let runs: Vec<usize> = col.split(|&l| !l).map(<[bool]>::len).filter(|&n| n > 0).collect();
+                    assert_eq!(
+                        runs,
+                        [1, 1, 1],
+                        "tube {tube_w} (x{m}), column {x}: the 8 crosses it as {runs:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_smallest_tubes_show_the_drawn_digits() {
+        // 10 pixels a row, and the 9 is the 6 turned around.
+        assert!(DRAWN.iter().flatten().all(|r| r.len() == DRAWN_AT.0));
+        let turned: Vec<String> = DRAWN[6].iter().rev().map(|r| r.chars().rev().collect()).collect();
+        assert_eq!(turned, DRAWN[9]);
+        // The tube shows them where they go, and nothing else.
+        let f = Field::new(MIN_FINE_TUBE_W, tube_rows(MIN_FINE_TUBE_W), false, 2);
+        assert_eq!((f.w, f.h), (DRAWN_AT.0, DRAWN_AT.1));
+        let c = f.cathodes(Group::Digits);
+        for (k, rows) in DRAWN.iter().enumerate() {
+            for y in 0..f.h {
+                let shown: String = (0..f.w)
+                    .map(|x| if c.fine[y * f.w + x] >> k & 1 == 1 { '#' } else { '.' })
+                    .collect();
+                let want = y
+                    .checked_sub(DRAWN_AT.2)
+                    .and_then(|i| rows.get(i))
+                    .map_or(".".repeat(f.w), |r| (*r).to_string());
+                assert_eq!(shown, want, "the {k}, row {y}");
+            }
+        }
+        // The next size draws from the wires again.
+        let f = Field::new(MIN_FINE_TUBE_W + 1, tube_rows(MIN_FINE_TUBE_W + 1), false, 2);
+        assert_ne!((f.w, f.h), (DRAWN_AT.0, DRAWN_AT.1));
+    }
+
+    #[test]
+    fn symmetric_symbols_stay_symmetric() {
+        // The 0, the 8, O, H and the like are their own mirror images, and
+        // the tube is too: hinting must not shift one side and not the other.
+        let mut bad = Vec::new();
+        for (m, sizes) in [(1, MIN_TUBE_W..40), (2, MIN_FINE_TUBE_W..SMALL_TUBE_W)] {
+            for tube_w in sizes {
+                let f = Field::new(tube_w, tube_rows(tube_w), false, m);
+                for (group, k) in [
+                    (Group::Digits, 0_u8),
+                    (Group::Digits, 8),
+                    (Group::Letters(0), 7),
+                    (Group::Letters(1), 3),
+                ] {
+                    let c = f.cathodes(group);
+                    let core = |x: usize, y: usize| c.shade[y * f.w + x].core[usize::from(k)];
+                    let off = (0..f.h)
+                        .flat_map(|y| (0..f.w / 2).map(move |x| (x, y)))
+                        .map(|(x, y)| (core(x, y) - core(f.w - 1 - x, y)).abs())
+                        .fold(0.0, f32::max);
+                    if off > 0.05 {
+                        bad.push(format!(
+                            "tube {tube_w} (x{m}): {} off by {off}",
+                            group.symbols().chars().nth(usize::from(k)).expect("a symbol")
+                        ));
+                    }
+                }
+            }
+        }
+        assert!(bad.is_empty(), "{} lopsided:\n{}", bad.len(), bad.join("\n"));
+    }
+
+    #[test]
     fn straight_wires_sit_on_pixels() {
         // The 4's upright and crossbar get full-strength pixels at any size.
         for tube_w in MIN_TUBE_W..40 {
@@ -2273,7 +3081,7 @@ mod tests {
                 let pixel = |i: usize| if upright { across * f.w + i } else { i * f.w + across };
                 let n = if upright { f.w } else { f.h };
                 let core = |i: usize| c.shade[pixel(i)].core[d];
-                // The wire's own pixel (`snap` puts it on one).
+                // The wire's own pixel (`hint` puts it on one).
                 let mid = if upright { px(at) } else { py(at) };
                 // Out to the first unlit pixel on each side.
                 let lo = (0..mid).rev().find(|&i| core(i) < 1e-3).expect("an edge");
@@ -2309,6 +3117,42 @@ mod tests {
                     (l - r).abs() < 0.005,
                     "tube {tube_w}: glow {d} px out {l} on the left, {r} on the right"
                 );
+            }
+        }
+    }
+
+    #[test]
+    fn wire_ends_glow_like_their_sides() {
+        // The glow wraps around a wire's end like a sleeve: past the 1's
+        // top and bottom about as strong as beside it, not cut off (a blur
+        // alone gives an end half its light). And the wire ends on a full
+        // pixel, with the same soft edge past it as beside it (else the end
+        // falls between two pixels, neither lit full).
+        for tube_w in MIN_TUBE_W..40 {
+            let f = Field::new(tube_w, tube_rows(tube_w), false, 1);
+            let c = f.cathodes(Group::Digits);
+            let at = |x: usize, y: usize| c.shade[y * f.w + x];
+            let mid = f.h / 2;
+            let x = (0..f.w)
+                .max_by(|&a, &b| at(a, mid).core[1].total_cmp(&at(b, mid).core[1]))
+                .expect("pixels");
+            let full: Vec<usize> = (0..f.h).filter(|&y| at(x, y).core[1] > 0.95).collect();
+            for (end, step) in [(full[0], -1_isize), (full[full.len() - 1], 1)] {
+                let past = |d: usize| end.checked_add_signed(step * d as isize).filter(|&y| y < f.h);
+                let edge = past(1).map_or(0.0, |y| at(x, y).core[1]);
+                assert!(
+                    (edge - at(x + 1, mid).core[1]).abs() < 0.15,
+                    "tube {tube_w}: the 1's end has {edge} past it, its side {}",
+                    at(x + 1, mid).core[1]
+                );
+                for d in 1..=3 {
+                    let Some(y) = past(d) else { break };
+                    let (glow, beside) = (at(x, y).halo[1], at(x + d, mid).halo[1]);
+                    assert!(
+                        glow > 0.85 * beside,
+                        "tube {tube_w}: glow {d} px past the 1's end {glow}, beside it {beside}"
+                    );
+                }
             }
         }
     }
