@@ -850,7 +850,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn reports_never_overwrite() {
-        let dir = std::env::temp_dir().join(format!("tminus-test-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("tminus-reports-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let victim = dir.join("victim");
         std::fs::write(&victim, "keep").unwrap();
