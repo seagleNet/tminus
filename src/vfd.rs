@@ -18,7 +18,7 @@ use std::{cell::RefCell, collections::HashMap, rc::Rc};
 
 use crate::{
     font::{Glyphs, NO_OWNER},
-    glow::{blur, from_linear, is_light, mix, rgbf, to_linear},
+    glow::{blur, from_linear, is_light, mix, rgbf, to_linear, to_rgb},
     pixels::{block, blocks, encode, halves},
     scene::Scene,
     term::{Cell, Frame},
@@ -1340,7 +1340,7 @@ fn bloom(sc: &Scene, l: &Layout, base: &Frame, f: &mut Frame) {
         if before.is_none() && light[p].is_none() && col.iter().zip(rgbf(sc.rest)).all(|(a, b)| (a - b).abs() < 4.0) {
             return None;
         }
-        Some(Rgb(col[0] as u8, col[1] as u8, col[2] as u8))
+        Some(to_rgb(col))
     };
     for (ar, ac) in cells() {
         let (x, y) = at(ac, ar);
@@ -1452,7 +1452,7 @@ fn pixel(a: &Area, p: usize, c: &Colors, on: On, base: Option<Rgb>, rest: Rgb) -
     if base.is_none() && col.iter().zip(before).all(|(a, b)| (a - b).abs() < 4.0) {
         return None;
     }
-    Some(Rgb(col[0] as u8, col[1] as u8, col[2] as u8))
+    Some(to_rgb(col))
 }
 
 /// The panel's pixel (`x`, `y`) of a layout `w` x `h` cells (`None` without one).
