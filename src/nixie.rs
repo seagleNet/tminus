@@ -12,7 +12,7 @@ use std::{cell::RefCell, f32::consts::PI, rc::Rc};
 use crate::{
     effects::Effect,
     font::{Glyphs, NO_OWNER},
-    glow::{blur, from_linear, is_light, kernel, mix, to_linear, to_rgb},
+    glow::{add_light, blur, from_linear, is_light, kernel, mix, rgbf, to_linear, to_rgb},
     pixels::{behind, blend, block, blocks, encode, halves},
     scene::{Scene, TICK_FX},
     term::{Cell, Frame},
@@ -1178,14 +1178,12 @@ fn tube_pixel(
     shown.then(|| to_rgb(col))
 }
 
-/// Glow `g` from a lit cathode onto `col`. Light adds up in linear light
-/// (adding sRGB values cuts the glow's soft tail short).
+/// Glow `g` from a lit cathode onto `col`.
 fn glow_onto(col: [f32; 3], c: Colors, g: f32) -> [f32; 3] {
     if c.light {
         return mix(col, c.wire, (g * 0.5).min(0.6));
     }
-    let add = |v: f32, gc: u8| from_linear(to_linear(v) + to_linear(f32::from(gc)) * g);
-    [add(col[0], c.glow.0), add(col[1], c.glow.1), add(col[2], c.glow.2)]
+    add_light(col, rgbf(c.glow).map(|v| to_linear(v) * g))
 }
 
 /// Whether `glow_onto` changed `col` from `before` enough to draw the pixel
@@ -1548,9 +1546,8 @@ fn light(sc: &Scene, nx: &Layout, slot: &Slot, cells: &[CellAt], p: &Played, f: 
         if glow[j].iter().all(|&g| g * k < 1e-5) {
             return p.shown[j].map(|_| before);
         }
-        let add = |v: u8, c: usize| from_linear(to_linear(f32::from(v)) + glow[j][c] * k);
-        let col = [add(before.0, 0), add(before.1, 1), add(before.2, 2)];
-        let was = [f32::from(before.0), f32::from(before.1), f32::from(before.2)];
+        let was = rgbf(before);
+        let col = add_light(was, glow[j].map(|v| v * k));
         (p.shown[j].is_some() || glowed(col, was)).then(|| to_rgb(col))
     };
     for (k, &(_, (x, y))) in cells.iter().enumerate() {

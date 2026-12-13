@@ -106,6 +106,12 @@ fn srgb_exact(v: f32) -> f32 {
         }
 }
 
+/// `col` (0..=255 a channel) with `light` (linear, 0..1) added. Light adds
+/// up in linear light: adding sRGB values cuts a glow's soft tail short.
+pub fn add_light(col: [f32; 3], light: [f32; 3]) -> [f32; 3] {
+    std::array::from_fn(|n| from_linear(to_linear(col[n]) + light[n]))
+}
+
 /// Whether `bg` is a light background.
 pub fn is_light(Rgb(r, g, b): Rgb) -> bool {
     f32::from(r) * 0.3 + f32::from(g) * 0.6 + f32::from(b) * 0.1 > 128.0
