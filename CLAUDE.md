@@ -102,5 +102,4 @@ effects (highlight, colorshift, spotlights) are invisible in text snapshots.
   (CI only builds and tests it).
 - README GIFs: `vhs/render.sh` (tapes in `vhs/`, output `assets/`, needs vhs + gifsicle). Tapes use a fresh `HOME`, no Omarchy themes, and hidden aliases for flags; re-run after visible changes. The README links them by absolute URL pinned to the full hash of the commit that added them (`raw.githubusercontent.com/.../<sha>/assets/...`, so the crates.io page works and GitHub shows them at once); after re-recording, commit the GIFs, then point the URLs at that commit. Never rewrite `master` history past it.
 - Ideas not done: CHANGELOG.
-- To do (each its own commit):
-  - Debug graphs (`g`) in braille, like btop: `debug::sparkline` draws one `▁`-`█` bar per second in a cell; braille packs 2 values a cell and 4 dots of height (or more rows per graph), so twice the history or finer steps in the same width. Keep `timeline` and the tests in `debug.rs` in step.
+- Decided against (2026-12-13): debug graphs in braille. Two seconds a cell gives 60s of history, but a row has 4 steps of height instead of `▁`-`█`'s 8 (two rows a graph to keep them), and the effect timeline has to line up: names cut to a few letters, or braille marks with the names on a row of their own. Kept one block character a second.
