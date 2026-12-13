@@ -226,7 +226,13 @@ fn strokes(d: u8) -> Vec<Vec<Pt>> {
         }
         4 => vec![vec![(0.75, H), (0.75, 0.0), (0.0, 1.1), (1.0, 1.1)]],
         5 => {
-            let mut s = vec![(0.92, 0.0), (0.1, 0.0), (0.06, 0.8)];
+            // The upright leans, its foot right over where the tail ends
+            // (x of the arc at 515°), so hinting puts both on one column.
+            let mut s = vec![
+                (0.92, 0.0),
+                (0.132, 0.0),
+                (0.5 + 0.45 * 155_f32.to_radians().cos(), 0.8),
+            ];
             s.extend(arc((0.5, 1.17), (0.45, 0.43), 215.0, 515.0, 40));
             vec![s]
         }
@@ -621,24 +627,38 @@ fn warp(lines: &[Vec<Pt>], at: impl Fn(Pt) -> f32, s: f32, off: f32) -> impl Fn(
     let center = |u: f32| (((u + off) * s).floor() + 0.5) / s - off;
     let mut marks: Vec<f32> = lines.iter().flat_map(|l| turns_at(l, &at)).collect();
     marks.sort_by(f32::total_cmp);
-    // Marks less than a pixel apart are one: all go on the pixel center
-    // nearest their middle, and what's between them with them. An 8's two
-    // loops then meet on one row (else the waist was two half rows, or a
-    // jumble in octants). Split only by gaps, so mirrored marks group alike.
-    let mut anchors: Vec<(f32, f32)> = Vec::new();
-    let mut i = 0;
-    while i < marks.len() {
-        let mut j = i + 1;
-        while j < marks.len() && marks[j] - marks[j - 1] < 1.0 / s {
-            j += 1;
+    marks.dedup_by(|a, b| *a - *b < 1e-6);
+    let px = 1.0 / s;
+    // Each mark on its nearest pixel center. Two on one center merge if
+    // under half a pixel apart (an 8's loops touching: one waist row);
+    // else one moves to the next center, so nothing between them is
+    // squeezed away (merging marks up to a pixel apart took a fifth off an
+    // A) and every mark stays within a pixel of where it was. Which one
+    // moves is the same on both sides of a mirrored symbol.
+    let mut t: Vec<f32> = marks.iter().map(|&u| center(u)).collect();
+    for i in 1..t.len() {
+        t[i] = t[i].max(t[i - 1]);
+        if t[i] - t[i - 1] > px / 2.0 || marks[i] - marks[i - 1] < px / 2.0 {
+            continue;
         }
-        let t = center(marks[i].midpoint(marks[j - 1]));
-        anchors.push((marks[i], t));
-        if marks[j - 1] - marks[i] > 1e-6 {
-            anchors.push((marks[j - 1], t));
+        // The inner one of the two moves, so the symbol keeps its size; an
+        // outer one only with no room inside (then it grows a pixel), else
+        // the one farther from the center.
+        let room_below = i >= 2 && t[i - 1] - t[i - 2] > 1.5 * px;
+        let up = if i == 1 {
+            true
+        } else if i == t.len() - 1 {
+            !room_below
+        } else {
+            (marks[i] - t[i]).abs() >= (marks[i - 1] - t[i - 1]).abs() || !room_below
+        };
+        if up {
+            t[i] += px;
+        } else {
+            t[i - 1] -= px;
         }
-        i = j;
     }
+    let anchors: Vec<(f32, f32)> = marks.into_iter().zip(t).collect();
     move |u: f32| {
         let i = anchors.partition_point(|&(a, _)| a <= u);
         match (i.checked_sub(1).map(|j| anchors[j]), anchors.get(i)) {
@@ -939,37 +959,46 @@ impl Field {
         }
     }
 
+    /// Where a point of a symbol goes in this tube: as it is, but in small
+    /// tubes in octants, which have no glass and so let the symbols take
+    /// the whole tube, but a pixel or two at its edges (their box reaching
+    /// down to the comma, `FINE_BOX_H`).
+    fn fit(&self) -> impl Fn(Pt) -> Pt {
+        let (s, v0) = (self.s, self.v0);
+        let fit = (self.m == 2).then(|| {
+            let (w, h) = (self.w as f32, self.h as f32);
+            let (x0, x1) = (1.5 / s - PAD, (w - 1.5) / s - PAD);
+            let (y0, y1) = (2.5 / s - v0, (h - 2.5) / s - v0);
+            let k = ((x1 - x0) / 1.0).min((y1 - y0) / FINE_BOX_H);
+            (x0.midpoint(x1), y0.midpoint(y1), k)
+        });
+        move |(x, y): Pt| match fit {
+            Some((cx, cy, k)) => (cx + (x - 0.5) * k, cy + (y - FINE_BOX_H * 0.5) * k),
+            None => (x, y),
+        }
+    }
+
+    /// Cathode `k` of `group`'s wires in this tube, before hinting.
+    fn lines(&self, group: Group, k: u8) -> Vec<Vec<Pt>> {
+        let fit = self.fit();
+        group
+            .strokes(k)
+            .iter()
+            .map(|l| l.iter().copied().map(&fit).collect())
+            .collect()
+    }
+
     /// The cathodes of `group` in this tube size.
     fn cathodes(&self, group: Group) -> Rc<Cathodes> {
         if let Some((_, c)) = self.groups.borrow().iter().find(|(g, _)| *g == group) {
             return c.clone();
         }
         let (s, v0) = (self.s, self.v0);
-        // Small tubes in octants have no glass: the symbols take the whole
-        // tube, but a pixel or two at its edges. Their box reaches down to
-        // the comma (`FINE_BOX_H`).
-        let fit = if self.m == 2 {
-            let (w, h) = (self.w as f32, self.h as f32);
-            let (x0, x1) = (1.5 / s - PAD, (w - 1.5) / s - PAD);
-            let (y0, y1) = (2.5 / s - v0, (h - 2.5) / s - v0);
-            let k = ((x1 - x0) / 1.0).min((y1 - y0) / FINE_BOX_H);
-            Some((x0.midpoint(x1), y0.midpoint(y1), k))
-        } else {
-            None
-        };
-        let shrink = |(x, y): Pt| match fit {
-            Some((cx, cy, k)) => (cx + (x - 0.5) * k, cy + (y - FINE_BOX_H * 0.5) * k),
-            None => (x, y),
-        };
+        let shrink = self.fit();
         let mut steps: Vec<Vec<Stair>> = Vec::new();
         let segs: Vec<Vec<(Pt, Pt)>> = (0..group.symbols().len() as u8)
             .map(|k| {
-                let lines: Vec<Vec<Pt>> = group
-                    .strokes(k)
-                    .iter()
-                    .map(|l| l.iter().copied().map(shrink).collect())
-                    .collect();
-                let mut lines = hint(&lines, s, v0);
+                let mut lines = hint(&self.lines(group, k), s, v0);
                 if self.m == 2 {
                     let pixels = || lines.iter().flatten().map(|&p| pixel_of(p, s, v0));
                     let bounds = [
@@ -3006,6 +3035,62 @@ mod tests {
         // The next size draws from the wires again.
         let f = Field::new(MIN_FINE_TUBE_W + 1, tube_rows(MIN_FINE_TUBE_W + 1), false, 2);
         assert_ne!((f.w, f.h), (DRAWN_AT.0, DRAWN_AT.1));
+    }
+
+    #[test]
+    fn hinting_keeps_every_symbol_its_size() {
+        // Hinting moves wires by under a pixel each, so a symbol's width and
+        // height stay within a pixel of the drawing's: no part of it may be
+        // squeezed away (marks close together once took a fifth off an A).
+        let mut bad = Vec::new();
+        let size = |lines: &[Vec<Pt>]| {
+            let pts = || lines.iter().flatten();
+            let span =
+                |at: fn(&Pt) -> f32| pts().map(at).fold(f32::MIN, f32::max) - pts().map(at).fold(f32::MAX, f32::min);
+            (span(|p| p.0), span(|p| p.1))
+        };
+        for (m, sizes) in [(1, MIN_TUBE_W..40), (2, MIN_FINE_TUBE_W..SMALL_TUBE_W)] {
+            for tube_w in sizes {
+                let f = Field::new(tube_w, tube_rows(tube_w), false, m);
+                for group in [
+                    Group::Digits,
+                    Group::Letters(0),
+                    Group::Letters(1),
+                    Group::Letters(2),
+                    Group::Units,
+                    Group::Signs,
+                ] {
+                    for (k, name) in group.symbols().chars().enumerate() {
+                        let lines = f.lines(group, k as u8);
+                        let ((w0, h0), (w1, h1)) = (size(&lines), size(&hint(&lines, f.s, f.v0)));
+                        let off = ((w1 - w0).abs().max((h1 - h0).abs())) * f.s;
+                        if off > 1.0 {
+                            bad.push(format!("tube {tube_w} (x{m}): {name} off by {off:.2} px"));
+                        }
+                    }
+                }
+            }
+        }
+        assert!(bad.is_empty(), "{} symbols resized:\n{}", bad.len(), bad.join("\n"));
+    }
+
+    #[test]
+    fn the_fives_tail_ends_under_its_upright() {
+        // The 5's upright and the end of its bowl's tail line up, at every
+        // size: else the tail stops a column off where the upright starts.
+        for (m, sizes) in [(1, MIN_TUBE_W..40), (2, MIN_FINE_TUBE_W..SMALL_TUBE_W)] {
+            for tube_w in sizes {
+                let f = Field::new(tube_w, tube_rows(tube_w), false, m);
+                let lines = hint(&f.lines(Group::Digits, 5), f.s, f.v0);
+                let (foot, tail) = (lines[0][2], lines[0][lines[0].len() - 1]);
+                assert!(
+                    (foot.0 - tail.0).abs() < 1e-4,
+                    "tube {tube_w} (x{m}): the 5's upright at {}, its tail at {}",
+                    foot.0 * f.s,
+                    tail.0 * f.s
+                );
+            }
+        }
     }
 
     #[test]
