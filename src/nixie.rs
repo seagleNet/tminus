@@ -2454,6 +2454,53 @@ mod tests {
         }
     }
 
+    #[test]
+    fn straight_wires_are_soft_alike_on_both_sides() {
+        // At every size, a cross-section of each straight wire (the 4's
+        // upright and crossbar, the 1's upright, the 7's top): the same soft
+        // edge on both sides, and all alike, so they look equally thick.
+        let near = |a: &[f32], b: &[f32]| a.len() == b.len() && a.iter().zip(b).all(|(x, y)| (x - y).abs() < 0.01);
+        for tube_w in MIN_TUBE_W..40 {
+            let f = Field::new(tube_w, tube_rows(tube_w), false, 1);
+            let c = f.cathodes(Group::Digits);
+            let px = |u: f32| ((u + PAD) * f.s) as usize;
+            let py = |u: f32| ((u + f.v0) * f.s) as usize;
+            // The crossbar just left of the upright, past the pixels the upright
+            // lights (`cover`), where the diagonal is still far above.
+            let reach = STROKE.max(1.0 / f.s) / 2.0 * f.s + 0.5;
+            let beside = px(0.75) - (reach - 1e-3).ceil() as usize;
+            // Digit, the wire's position, the pixel row or column across it, and whether it's upright.
+            let wires = [
+                (4, 0.75, py(1.4), true),
+                (4, 1.1, beside, false),
+                (1, 0.5, py(0.8), true),
+                (7, 0.0, px(0.6), false),
+            ];
+            let mut first: Option<Vec<f32>> = None;
+            for (d, at, across, upright) in wires {
+                let pixel = |i: usize| if upright { across * f.w + i } else { i * f.w + across };
+                let n = if upright { f.w } else { f.h };
+                let core = |i: usize| c.shade[pixel(i)].core[d];
+                // The wire's own pixel (`snap` puts it on one).
+                let mid = if upright { px(at) } else { py(at) };
+                // Out to the first unlit pixel on each side.
+                let lo = (0..mid).rev().find(|&i| core(i) < 1e-3).expect("an edge");
+                let hi = (mid..n).find(|&i| core(i) < 1e-3).expect("an edge");
+                let cut: Vec<f32> = (lo..=hi).map(core).collect();
+                let back: Vec<f32> = cut.iter().rev().copied().collect();
+                assert!(
+                    near(&cut, &back),
+                    "tube {tube_w}: the {d}'s wire at {at} lopsided: {cut:?}"
+                );
+                let c0 = first.get_or_insert_with(|| cut.clone());
+                assert!(
+                    near(&cut, c0),
+                    "tube {tube_w}: the {d}'s wire at {at} {cut:?} unlike {c0:?}"
+                );
+            }
+        }
+    }
+
     /// A 120 x 36 screen showing `target`, at rest.
     fn scene<'a>(target: &'a crate::scene::Target, themes: &'a [crate::theme::Theme]) -> Scene<'a> {
         Scene {
