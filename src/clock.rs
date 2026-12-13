@@ -8,7 +8,9 @@
 
 use std::time::{Duration, SystemTime};
 
-use chrono::{DateTime, Datelike, NaiveDate, NaiveDateTime, NaiveTime, TimeZone, Weekday};
+use jiff::ZonedDateTime;
+use jiff::civil::{Date, DateTime, Time, Weekday};
+use jiff::tz::{AmbiguousOffset, TimeZone};
 
 /// A point on a monotonic clock that includes time spent suspended.
 #[derive(Clone, Copy, Debug)]
@@ -192,7 +194,7 @@ pub fn clock_timer() -> Timer {
         .duration_since(SystemTime::UNIX_EPOCH)
         .unwrap_or_default()
         .as_secs();
-    let offset = chrono::Local::now().offset().local_minus_utc();
+    let offset = ZonedDateTime::now().offset().seconds();
     let target = ((now / DAY + 36_500) * DAY).saturating_add_signed(-i64::from(offset));
     Timer::until(SystemTime::UNIX_EPOCH + Duration::from_secs(target))
 }
@@ -201,43 +203,44 @@ pub fn clock_timer() -> Timer {
 /// `17:30`, `17:30:15`, `tomorrow 9:00`, `today 18:00`, `fri 17:00`,
 /// `friday`, `2026-12-24`, `2026-12-24 18:00` and `2026-12-24T18:00`.
 pub fn parse_until(s: &str) -> Result<SystemTime, String> {
-    resolve_until(&chrono::Local::now(), s).map(SystemTime::from)
+    resolve_until(&ZonedDateTime::now(), s).and_then(|at| SystemTime::try_from(at).map_err(|e| e.to_string()))
 }
 
-pub fn resolve_until<Tz: TimeZone>(now: &DateTime<Tz>, s: &str) -> Result<DateTime<Tz>, String> {
+pub fn resolve_until(now: &ZonedDateTime, s: &str) -> Result<ZonedDateTime, String> {
     let bad = || format!("can't understand time {s:?} (try 17:30, tomorrow 9:00, fri 17:00 or 2026-12-24 18:00)");
     let text = s.trim().to_ascii_lowercase();
     // ISO style `2026-12-24T18:00`.
     let text = match text.split_once('t') {
-        Some((d, t)) if NaiveDate::parse_from_str(d, "%Y-%m-%d").is_ok() => format!("{d} {t}"),
+        Some((d, t)) if parse_date(d).is_some() => format!("{d} {t}"),
         _ => text,
     };
     let words: Vec<&str> = text.split_whitespace().collect();
     let (day, time) = match words.as_slice() {
         [one] => match parse_time(one) {
             Some(t) => return next_occurrence(now, t).ok_or_else(bad),
-            None => (*one, NaiveTime::MIN),
+            None => (*one, Time::MIN),
         },
         [day, time] => (*day, parse_time(time).ok_or_else(bad)?),
         _ => return Err(bad()),
     };
-    let today = now.date_naive();
-    let at = if let Ok(date) = NaiveDate::parse_from_str(day, "%Y-%m-%d") {
-        local_at(&now.timezone(), date.and_time(time)).ok_or_else(bad)?
+    let tz = now.time_zone();
+    let today = now.date();
+    let at = if let Some(date) = parse_date(day) {
+        local_at(tz, date.to_datetime(time)).ok_or_else(bad)?
     } else if day == "today" || day == "tomorrow" {
         let date = if day == "today" {
             today
         } else {
-            today.succ_opt().ok_or_else(bad)?
+            today.tomorrow().map_err(|_| bad())?
         };
-        local_at(&now.timezone(), date.and_time(time)).ok_or_else(bad)?
+        local_at(tz, date.to_datetime(time)).ok_or_else(bad)?
     } else {
         // A weekday: its next occurrence (today, if that time is still ahead).
-        let wd: Weekday = day.parse().map_err(|_| bad())?;
+        let wd = parse_weekday(day).ok_or_else(bad)?;
         (0..=7)
-            .filter_map(|n| today.checked_add_days(chrono::Days::new(n)))
+            .filter_map(|n| today.checked_add(jiff::Span::new().days(n)).ok())
             .filter(|d| d.weekday() == wd)
-            .filter_map(|d| local_at(&now.timezone(), d.and_time(time)))
+            .filter_map(|d| local_at(tz, d.to_datetime(time)))
             .find(|at| at > now)
             .ok_or_else(bad)?
     };
@@ -247,46 +250,61 @@ pub fn resolve_until<Tz: TimeZone>(now: &DateTime<Tz>, s: &str) -> Result<DateTi
     Ok(at)
 }
 
-fn parse_time(s: &str) -> Option<NaiveTime> {
-    NaiveTime::parse_from_str(s, "%H:%M:%S")
-        .or_else(|_| NaiveTime::parse_from_str(s, "%H:%M"))
+fn parse_date(s: &str) -> Option<Date> {
+    Date::strptime("%Y-%m-%d", s).ok()
+}
+
+fn parse_time(s: &str) -> Option<Time> {
+    Time::strptime("%H:%M:%S", s)
+        .or_else(|_| Time::strptime("%H:%M", s))
         .ok()
+}
+
+/// `mon` or `monday`.
+fn parse_weekday(s: &str) -> Option<Weekday> {
+    use jiff::fmt::strtime::parse;
+    parse("%A", s).or_else(|_| parse("%a", s)).ok()?.weekday()
 }
 
 /// The instant a clock in `tz` shows `local`. DST edge cases: a time that
 /// occurs twice (clocks go back) resolves to the first one; a time that's
 /// skipped (clocks go forward) to the first valid minute after the gap.
-fn local_at<Tz: TimeZone>(tz: &Tz, local: NaiveDateTime) -> Option<DateTime<Tz>> {
+fn local_at(tz: &TimeZone, local: DateTime) -> Option<ZonedDateTime> {
     let mut local = local;
     // Gaps are at most a few hours.
     for _ in 0..24 * 60 {
-        if let Some(at) = tz.from_local_datetime(&local).earliest() {
-            return Some(at);
+        let at = tz.to_ambiguous_zoned_datetime(local);
+        if !matches!(at.offset(), AmbiguousOffset::Gap { .. }) {
+            return at.earlier().ok();
         }
-        local += chrono::Duration::minutes(1);
+        local = local.checked_add(jiff::Span::new().minutes(1)).ok()?;
     }
     None
 }
 
 /// The first instant after `now` when a clock in `now`'s zone reads `t`.
-pub fn next_occurrence<Tz: TimeZone>(now: &DateTime<Tz>, t: NaiveTime) -> Option<DateTime<Tz>> {
-    let today = now.date_naive();
-    [today, today.succ_opt()?, today.succ_opt()?.succ_opt()?]
+pub fn next_occurrence(now: &ZonedDateTime, t: Time) -> Option<ZonedDateTime> {
+    let today = now.date();
+    [today, today.tomorrow().ok()?, today.tomorrow().ok()?.tomorrow().ok()?]
         .into_iter()
-        .filter_map(|day| local_at(&now.timezone(), day.and_time(t)))
+        .filter_map(|day| local_at(now.time_zone(), day.to_datetime(t)))
         .find(|at| at > now)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use chrono_tz::Europe::Berlin;
 
-    fn berlin(y: i32, mo: u32, d: u32, h: u32, mi: u32) -> DateTime<chrono_tz::Tz> {
-        Berlin.with_ymd_and_hms(y, mo, d, h, mi, 0).earliest().unwrap()
+    /// Europe/Berlin's rule, as a POSIX TZ string so the tests don't depend
+    /// on the system's time zone database.
+    fn berlin(y: i16, mo: i8, d: i8, h: i8, mi: i8) -> ZonedDateTime {
+        let tz = TimeZone::posix("CET-1CEST,M3.5.0,M10.5.0/3").unwrap();
+        tz.to_ambiguous_zoned_datetime(jiff::civil::date(y, mo, d).at(h, mi, 0, 0))
+            .earlier()
+            .unwrap()
     }
-    fn hm(h: u32, m: u32) -> NaiveTime {
-        NaiveTime::from_hms_opt(h, m, 0).unwrap()
+    fn hm(h: i8, m: i8) -> Time {
+        jiff::civil::time(h, m, 0, 0)
     }
 
     #[test]
@@ -305,7 +323,7 @@ mod tests {
         let at = next_occurrence(&now, hm(2, 30)).unwrap();
         assert_eq!(at, berlin(2026, 3, 29, 3, 0));
         // 22:00 -> 03:00 reads as 5h on the wall, but only 4 real hours pass.
-        assert_eq!((at - now).num_hours(), 4);
+        assert_eq!(now.duration_until(&at).as_hours(), 4);
     }
 
     #[test]
@@ -313,11 +331,11 @@ mod tests {
         // 2026-10-25: Berlin goes 03:00 -> 02:00, so 02:30 happens twice. Take the first.
         let now = berlin(2026, 10, 24, 23, 0);
         let at = next_occurrence(&now, hm(2, 30)).unwrap();
-        assert_eq!(at.offset().to_string(), "CEST");
-        assert_eq!((at - now).num_minutes(), 3 * 60 + 30);
+        assert_eq!(at.strftime("%Z").to_string(), "CEST");
+        assert_eq!(now.duration_until(&at).as_mins(), 3 * 60 + 30);
         // A target after the change accounts for the extra hour.
         let at = next_occurrence(&now, hm(8, 0)).unwrap();
-        assert_eq!((at - now).num_hours(), 10);
+        assert_eq!(now.duration_until(&at).as_hours(), 10);
     }
 
     #[test]

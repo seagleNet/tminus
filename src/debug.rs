@@ -512,15 +512,15 @@ pub fn write_report(report: &Report, crash: Option<&str>) -> std::io::Result<Pat
         .unwrap_or_else(std::env::temp_dir)
         .join("tminus");
     std::fs::create_dir_all(&dir)?;
-    let now = chrono::Local::now();
-    let stamp = now.format("%Y-%m-%dT%H-%M-%S");
+    let now = jiff::ZonedDateTime::now();
+    let stamp = now.strftime("%Y-%m-%dT%H-%M-%S");
     let kind = if crash.is_some() { "crash" } else { "debug" };
     let mut r = String::new();
     let _ = writeln!(
         r,
         "tminus {} {kind} report, {}, running for {:.1}s",
         env!("CARGO_PKG_VERSION"),
-        now.format("%Y-%m-%d %H:%M:%S %z"),
+        now.strftime("%Y-%m-%d %H:%M:%S %z"),
         START.elapsed().as_secs_f64()
     );
     if let Some(crash) = crash {
