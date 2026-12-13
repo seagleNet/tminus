@@ -88,7 +88,10 @@ effects (highlight, colorshift, spotlights) are invisible in text snapshots.
 - **Released:** 0.1.0, 0.2.0, 0.3.0 (all 2026-11-12), 0.3.1 and 0.4.0 (2026-11-14), 0.5.0 (2026-11-21), 0.6.0 and 0.7.0 (2026-11-22, the nixie font), 0.8.0 (2026-11-23, debug panel, less output and CPU), 0.9.0 (2026-11-29, `--clock`, debug reports), 0.10.0 (2026-12-13, the VFD font), 0.10.1 (2026-12-13, nixie done-text wrapping, even glow in big tubes): public repo, tags with GitHub release
   binaries (`release.yml`), published on crates.io (`cargo install tminus`). The README GIFs
   were re-recorded for 0.6.0 (2026-11-22, the reworked effects); `nixie.gif` added for 0.7.0, `vfd.gif` for 0.10.0 (its tape `vhs/vfd.tape` inlines `common.tape` at 1280x640: vhs ignored a `Set` after `Source`).
-- Next release: bump `version` in Cargo.toml, tag `vX.Y.Z` (the push runs `release.yml`),
+- Next release: first `cargo update` as its own commit (stays within `rust-version`, so run
+  `cargo +1.88 test` too; hold one back with `cargo update -p <crate> --precise <version>`;
+  `cargo publish --dry-run` warns about yanked versions), then
+  bump `version` in Cargo.toml, tag `vX.Y.Z` (the push runs `release.yml`),
   `cargo publish` from the tagged commit; bump the GIF URL tag in the README if re-recorded.
   `release.yml` creates the release with GitHub's generated notes (a list of PRs): replace them
   (`gh release edit vX.Y.Z --notes-file ...`) with hand-written ones like the earlier releases:
