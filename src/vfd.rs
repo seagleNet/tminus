@@ -1179,56 +1179,17 @@ pub fn glyphs(text: &str, max_w: usize, max_h: usize, style: Style, wrap: bool) 
     Some(build(rows, mode, style))
 }
 
-/// For 1 to 4 lines, the way to break `text` into that many that keeps the
-/// widest line narrowest (`None`s dropped: fewer places to break). Lines
-/// break after a space (dropped, with any others at a line's ends) or after
-/// a hyphen or slash (kept at the end of the line).
+/// For 1 to 4 lines, the best way to break `text` into that many
+/// (`font::wrappings`).
 fn wrappings(text: &str, look: Look) -> Vec<Vec<Row>> {
     let chars: Vec<char> = text.chars().collect();
-    let width: Vec<usize> = chars.iter().map(|&c| Face::of(c, look).width() + 1).collect();
-    let mut cuts = vec![0];
-    cuts.extend((1..chars.len()).filter(|&i| matches!(chars[i - 1], ' ' | '-' | '/')));
-    cuts.push(chars.len());
-    // The characters between cuts `a` and `b`, without spaces at the ends.
-    let line = |a: usize, b: usize| {
-        let (mut s, mut e) = (cuts[a], cuts[b]);
-        while s < e && chars[s] == ' ' {
-            s += 1;
-        }
-        while e > s && chars[e - 1] == ' ' {
-            e -= 1;
-        }
-        (s < e).then_some((s, e))
-    };
-    let m = cuts.len();
-    // best[n][b]: over n lines up to cut b, the narrowest widest line, and the cut before.
-    let mut best = vec![vec![None::<(usize, usize)>; m]; 5];
-    best[0][0] = Some((0, 0));
-    for n in 1..=4 {
-        for b in 1..m {
-            for a in 0..b {
-                let (Some((before, _)), Some((s, e))) = (best[n - 1][a], line(a, b)) else {
-                    continue;
-                };
-                let w = before.max(width[s..e].iter().sum());
-                if best[n][b].is_none_or(|(bw, _)| w < bw) {
-                    best[n][b] = Some((w, a));
-                }
-            }
-        }
-    }
-    (1..=4)
-        .filter(|&n| best[n][m - 1].is_some())
-        .map(|n| {
-            let mut at = vec![m - 1];
-            for k in (1..=n).rev() {
-                let b = at[at.len() - 1];
-                at.push(best[k][b].map_or(0, |(_, a)| a));
-            }
-            at.reverse();
-            at.windows(2)
-                .filter_map(|w| line(w[0], w[1]))
-                .map(|(s, e)| (s, chars[s..e].iter().map(|&c| Face::of(c, look)).collect()))
+    let width: Vec<f32> = chars.iter().map(|&c| (Face::of(c, look).width() + 1) as f32).collect();
+    crate::font::wrappings(&chars, &width)
+        .into_iter()
+        .map(|lines| {
+            lines
+                .into_iter()
+                .map(|r| (r.start, chars[r].iter().map(|&c| Face::of(c, look)).collect()))
                 .collect()
         })
         .collect()

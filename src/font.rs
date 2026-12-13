@@ -344,6 +344,57 @@ pub fn fold(text: &str) -> String {
         .collect()
 }
 
+/// For 1 to 4 lines, the way to break `chars` (each `width[i]` wide, its
+/// gap to the next included) into that many that keeps the widest line
+/// narrowest, as ranges of `chars` (fewer ways: fewer places to break).
+/// Lines break after a space (dropped, with any others at a line's ends) or
+/// after a hyphen or slash (kept at the end of the line).
+pub fn wrappings(chars: &[char], width: &[f32]) -> Vec<Vec<std::ops::Range<usize>>> {
+    let mut cuts = vec![0];
+    cuts.extend((1..chars.len()).filter(|&i| matches!(chars[i - 1], ' ' | '-' | '/')));
+    cuts.push(chars.len());
+    // The characters between cuts `a` and `b`, without spaces at the ends.
+    let line = |a: usize, b: usize| {
+        let (mut s, mut e) = (cuts[a], cuts[b]);
+        while s < e && chars[s] == ' ' {
+            s += 1;
+        }
+        while e > s && chars[e - 1] == ' ' {
+            e -= 1;
+        }
+        (s < e).then_some(s..e)
+    };
+    let m = cuts.len();
+    // best[n][b]: over n lines up to cut b, the narrowest widest line, and the cut before.
+    let mut best = vec![vec![None::<(f32, usize)>; m]; 5];
+    best[0][0] = Some((0.0, 0));
+    for n in 1..=4 {
+        for b in 1..m {
+            for a in 0..b {
+                let (Some((before, _)), Some(r)) = (best[n - 1][a], line(a, b)) else {
+                    continue;
+                };
+                let w = before.max(width[r].iter().sum());
+                if best[n][b].is_none_or(|(bw, _)| w < bw) {
+                    best[n][b] = Some((w, a));
+                }
+            }
+        }
+    }
+    (1..=4)
+        .filter(|&n| best[n][m - 1].is_some())
+        .map(|n| {
+            let mut at = vec![m - 1];
+            for k in (1..=n).rev() {
+                let b = at[at.len() - 1];
+                at.push(best[k][b].map_or(0, |(_, a)| a));
+            }
+            at.reverse();
+            at.windows(2).filter_map(|w| line(w[0], w[1])).collect()
+        })
+        .collect()
+}
+
 /// Render `text` with `kind`, falling back to smaller fonts if it won't fit
 /// in `max_w` x `max_h`.
 /// With `scale`, the block font is used at exactly that size if it fits.
@@ -412,5 +463,44 @@ pub fn render(
             let g = block(text, 1);
             if fits(&g) { g } else { plain(plain_text) }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `text` broken into `n` lines of equally wide characters.
+    fn wrapped(text: &str, n: usize) -> Vec<String> {
+        let chars: Vec<char> = text.chars().collect();
+        let ways = wrappings(&chars, &vec![1.0; chars.len()]);
+        let lines = ways.iter().find(|l| l.len() == n).expect("a way with n lines");
+        lines.iter().map(|r| chars[r.clone()].iter().collect()).collect()
+    }
+
+    #[test]
+    fn wrapping_keeps_the_widest_line_narrowest() {
+        // Filling lines greedily up to half the length gives "aa bb" / "cccccc".
+        assert_eq!(wrapped("aa bb cccccc", 2), ["aa bb", "cccccc"]);
+        assert_eq!(wrapped("cccccc aa bb", 2), ["cccccc", "aa bb"]);
+        assert_eq!(wrapped("a b c d", 2), ["a b", "c d"]);
+        // Spaces go at a break, also several; hyphens and slashes stay at the end of the line.
+        assert_eq!(wrapped("done,  done", 2), ["done,", "done"]);
+        assert_eq!(wrapped("didy-done", 2), ["didy-", "done"]);
+        assert_eq!(wrapped("on/off", 2), ["on/", "off"]);
+        // Only as many lines as there are places to break, and none with nothing on it.
+        let chars: Vec<char> = " word ".chars().collect();
+        let ways = wrappings(&chars, &[1.0; 6]);
+        assert_eq!((ways.len(), ways[0].len(), ways[0][0].clone()), (1, 1, 1..5));
+        assert_eq!(wrappings(&[' '], &[1.0]), Vec::<Vec<std::ops::Range<usize>>>::new());
+    }
+
+    #[test]
+    fn wrapping_weighs_characters_by_width() {
+        // "ii" is narrow: "ii ii ii" fits next to "WW" no wider than "WW" and "ii" alone.
+        let chars: Vec<char> = "WW ii ii".chars().collect();
+        let width: Vec<f32> = chars.iter().map(|&c| if c == 'i' { 0.25 } else { 1.0 }).collect();
+        let lines = &wrappings(&chars, &width)[1];
+        assert_eq!(lines, &[0..2, 3..8]);
     }
 }

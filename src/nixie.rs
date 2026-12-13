@@ -903,8 +903,8 @@ pub fn supports(text: &str) -> bool {
 
 /// The clock face for `text`, as large as fits (like the block font, a good
 /// chunk of `max_w` x `max_h`), or `None` if even small tubes don't fit.
-/// With `wrap` (a done-text) it may go on several lines, broken at spaces,
-/// when that gives bigger tubes.
+/// With `wrap` (a done-text) it may go on several lines (`wrappings`), left
+/// aligned, when that gives bigger tubes.
 pub fn glyphs(text: &str, max_w: usize, max_h: usize, style: Style, wrap: bool) -> Option<Glyphs> {
     if !supports(text) {
         return None;
@@ -915,7 +915,7 @@ pub fn glyphs(text: &str, max_w: usize, max_h: usize, style: Style, wrap: bool) 
         lines.iter().all(|(_, l)| width(l, tube_w) <= w) && n * tube_rows(tube_w) + n - 1 <= h
     };
     let ways = if wrap {
-        wrappings(text)
+        wrappings(text, style.separator)
     } else {
         vec![vec![(0, text.to_string())]]
     };
@@ -944,44 +944,27 @@ pub fn glyphs(text: &str, max_w: usize, max_h: usize, style: Style, wrap: bool) 
 /// A line of text and the index of its first character in the whole.
 type Line = (usize, String);
 
-/// Ways to break `text` at spaces into 1-4 lines of about equal length.
-fn wrappings(text: &str) -> Vec<Vec<Line>> {
-    let mut words: Vec<(usize, &str)> = vec![];
-    let mut start = None;
-    for (n, c) in text.chars().chain([' ']).enumerate() {
-        match (c == ' ', start) {
-            (false, None) => start = Some(n),
-            (true, Some(s)) => {
-                words.push((s, text.get(char_byte(text, s)..char_byte(text, n)).unwrap_or("")));
-                start = None;
-            }
-            _ => {}
-        }
-    }
-    let total: usize = words.iter().map(|(_, w)| w.chars().count() + 1).sum();
-    let mut ways: Vec<Vec<Line>> = vec![];
-    for n in 1..=words.len().min(4) {
-        let target = total.div_ceil(n);
-        let mut lines: Vec<Line> = vec![];
-        for &(at, word) in &words {
-            match lines.last_mut() {
-                Some((_, line)) if line.chars().count() + 1 + word.chars().count() <= target => {
-                    line.push(' ');
-                    line.push_str(word);
-                }
-                _ => lines.push((at, word.to_string())),
-            }
-        }
-        if !ways.contains(&lines) {
-            ways.push(lines);
-        }
-    }
-    ways
-}
-
-/// Byte offset of char `n` in `s` (its length past the end).
-fn char_byte(s: &str, n: usize) -> usize {
-    s.char_indices().nth(n).map_or(s.len(), |(b, _)| b)
+/// For 1 to 4 lines, the best way to break `text` into that many
+/// (`font::wrappings`).
+fn wrappings(text: &str, sep: Separator) -> Vec<Vec<Line>> {
+    let chars: Vec<char> = text.chars().collect();
+    let width: Vec<f32> = chars
+        .iter()
+        .enumerate()
+        .map(|(i, &c)| {
+            let prev_digit = i > 0 && chars[i - 1].is_ascii_digit();
+            advance(c, prev_digit, sep).map_or(0.0, |u| u + GAP)
+        })
+        .collect();
+    crate::font::wrappings(&chars, &width)
+        .into_iter()
+        .map(|lines| {
+            lines
+                .into_iter()
+                .map(|r| (r.start, chars[r].iter().collect()))
+                .collect()
+        })
+        .collect()
 }
 
 /// Rows of a tube `tube_w` cells wide.
@@ -1004,8 +987,8 @@ pub fn title(text: &str, max_w: usize, style: Style) -> Option<Glyphs> {
         .find(|g| g.w <= max_w)
 }
 
-/// `lines` (which `supports`) in tubes `tube_w` cells wide, each line
-/// centered, a row apart.
+/// `lines` (which `supports`) in tubes `tube_w` cells wide, each from the
+/// left, a row apart.
 fn sized(lines: &[Line], tube_w: usize, style: Style) -> Glyphs {
     let rows = tube_rows(tube_w);
     let width = |slots: &[Slot]| slots.last().map_or(0, |s| s.x + s.w);
@@ -1014,9 +997,7 @@ fn sized(lines: &[Line], tube_w: usize, style: Style) -> Glyphs {
     let h = lines.len() * (rows + 1) - 1;
     let mut slots = vec![];
     for (n, (line, &(at, _))) in per_line.iter().zip(lines).enumerate() {
-        let dx = (w - width(line)) / 2;
         slots.extend(line.iter().map(|s| Slot {
-            x: s.x + dx,
             y: n * (rows + 1),
             owner: s.owner + at,
             ..*s
@@ -1077,7 +1058,7 @@ fn sized(lines: &[Line], tube_w: usize, style: Style) -> Glyphs {
 fn slots(text: &str, tube_w: usize, sep: Separator) -> Vec<Slot> {
     let s = tube_w as f32 / (1.0 + 2.0 * PAD);
     let cells = |u: f32| ((u * s).round() as usize).max(1);
-    let gap = cells(0.12);
+    let gap = cells(GAP);
     let mut out: Vec<Slot> = vec![];
     let mut x = 0;
     let mut after_digit = false;
@@ -1085,29 +1066,25 @@ fn slots(text: &str, tube_w: usize, sep: Separator) -> Vec<Slot> {
         let tube = cathode(c, after_digit);
         let prev_digit = after_digit;
         after_digit = c.is_ascii_digit();
-        let (w, lamp) = match c {
-            ':' => match sep {
-                Separator::Colon => (cells(0.45), Some(Lamp::Colon)),
-                Separator::Dot => (cells(0.5), Some(Lamp::Colon)),
-                Separator::Off => (cells(0.25), None),
-            },
-            '.' if prev_digit => {
-                // The comma cathode of the tube before.
-                if let Some(Slot {
-                    lamp:
-                        Lamp::Tube {
-                            group: Group::Digits,
-                            comma,
-                            ..
-                        },
-                    ..
-                }) = out.last_mut()
-                {
-                    *comma = true;
-                }
-                continue;
+        let Some(u) = advance(c, prev_digit, sep) else {
+            // The comma cathode of the tube before.
+            if let Some(Slot {
+                lamp:
+                    Lamp::Tube {
+                        group: Group::Digits,
+                        comma,
+                        ..
+                    },
+                ..
+            }) = out.last_mut()
+            {
+                *comma = true;
             }
-            ' ' => (cells(0.5), None),
+            continue;
+        };
+        let (w, lamp) = match c {
+            ':' => (cells(u), (!matches!(sep, Separator::Off)).then_some(Lamp::Colon)),
+            ' ' => (cells(u), None),
             // A symbol, or a blank tube for a character no tube has.
             _ => (
                 tube_w,
@@ -1131,6 +1108,24 @@ fn slots(text: &str, tube_w: usize, sep: Separator) -> Vec<Slot> {
         x += w;
     }
     out
+}
+
+/// Room between two characters, in units of `s` (a tube is `1 + 2 * PAD`).
+const GAP: f32 = 0.12;
+
+/// How wide `c` is in units of `s` (a tube is `1 + 2 * PAD`), or `None` for
+/// a period after a digit: the comma cathode of the tube before.
+fn advance(c: char, prev_digit: bool, sep: Separator) -> Option<f32> {
+    match c {
+        ':' => Some(match sep {
+            Separator::Colon => 0.45,
+            Separator::Dot => 0.5,
+            Separator::Off => 0.25,
+        }),
+        '.' if prev_digit => None,
+        ' ' => Some(0.5),
+        _ => Some(1.0 + 2.0 * PAD),
+    }
 }
 
 /// The colors of a lit lamp: wire, its hot core, glow.
@@ -2336,6 +2331,17 @@ mod tests {
             "bigger tubes when wrapped"
         );
         assert!(wrapped.w <= 279 && wrapped.h <= 70);
+        // Each line starts at the left.
+        for y in &lines {
+            assert_eq!(nx.slots.iter().filter(|s| s.y == *y).map(|s| s.x).min(), Some(0));
+        }
+        // A hyphen stays at the end of a line; a period after a digit takes no room.
+        let ways = wrappings("ONE-TWO", Separator::Colon);
+        assert_eq!(ways[1], [(0, "ONE-".to_string()), (4, "TWO".to_string())]);
+        assert_eq!(
+            wrappings("1.5 AB", Separator::Colon)[1],
+            [(0, "1.5".to_string()), (4, "AB".to_string())]
+        );
         // Commas and a period after a word are signs; after a digit, the comma cathode.
         let signs = |t: &str| {
             glyphs(t, 400, 60, style, false)

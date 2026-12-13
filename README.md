@@ -138,7 +138,8 @@ exactly that look. `--list-themes` and `--list-effects` print what's available.
 `--font nixie` draws the clock as nixie tubes after the IN-8-2: thin neon wires
 in glass, unlit cathodes behind the lit one, glow, and a crossfade as digits
 change. Letters (`--done-text`, titles, `2d`/`1h 05m`) go in symbol tubes
-inspired by the IN-15; a long `--done-text` wraps onto several lines.
+inspired by the IN-15; a long `--done-text` wraps onto several lines (at spaces,
+or after `-` and `/`), left-aligned, when that gives bigger tubes.
 
 | To | Use |
 |---|---|
