@@ -255,7 +255,7 @@ pub struct App<'a> {
     face_rows: usize,
     /// With `--clock`: the time of day, sampled with `left` (the timer runs
     /// to a far-off whole minute, so its seconds tick over together).
-    wall: chrono::DateTime<chrono::Local>,
+    wall: jiff::ZonedDateTime,
 }
 
 impl<'a> App<'a> {
@@ -295,7 +295,7 @@ impl<'a> App<'a> {
             fx_end: (f64::NEG_INFINITY, Frame::new(0, 0)),
             viewing: false,
             face_rows: 0,
-            wall: chrono::Local::now(),
+            wall: jiff::ZonedDateTime::now(),
         };
         app.sample();
         app
@@ -325,7 +325,7 @@ impl<'a> App<'a> {
     fn sample(&mut self) {
         self.elapsed = self.timer.elapsed();
         self.left = self.timer.total.saturating_sub(self.elapsed);
-        self.wall = chrono::Local::now();
+        self.wall = jiff::ZonedDateTime::now();
     }
 
     /// Advance time: sample the clock and handle the current segment reaching zero.
@@ -868,8 +868,8 @@ impl<'a> App<'a> {
                 } else {
                     "%H:%M"
                 };
-                let ends = chrono::Local::now() + self.left;
-                Some(format!("now ends {} (was {u})", ends.format(fmt)))
+                let ends = jiff::ZonedDateTime::now().saturating_add(self.left);
+                Some(format!("now ends {} (was {u})", ends.strftime(fmt)))
             }
             (None, _, true) => Some("paused".to_string()),
             (None, _, false) => None,
@@ -1018,7 +1018,7 @@ impl<'a> App<'a> {
             String::new()
         } else if self.cli.decimals > 0 {
             let d = u32::from(self.cli.decimals);
-            let frac = self.wall.timestamp_subsec_nanos() / 10u32.pow(9 - d);
+            let frac = self.wall.subsec_nanosecond().unsigned_abs() / 10u32.pow(9 - d);
             format!(":%S.{frac:0w$}", w = d as usize)
         } else {
             ":%S".to_string()
@@ -1028,7 +1028,7 @@ impl<'a> App<'a> {
             ClockFormat::H12 if self.cli.pad_hours => format!("%I:%M{secs} %p"),
             ClockFormat::H12 => format!("%-I:%M{secs} %p"),
         };
-        self.wall.format(&fmt).to_string()
+        self.wall.strftime(&fmt).to_string()
     }
 
     pub fn draw(&mut self, now: f64, rng: &mut impl rand::Rng) {
@@ -1337,7 +1337,7 @@ impl<'a> App<'a> {
             // The clock says it already.
             _ if self.cli.clock => None,
             StatusTime::Off => None,
-            StatusTime::Now => Some(chrono::Local::now().format("%H:%M").to_string()),
+            StatusTime::Now => Some(jiff::ZonedDateTime::now().strftime("%H:%M").to_string()),
             // After zero the overtime already says it all.
             StatusTime::Left if self.finished_at.is_some() => None,
             StatusTime::Left => Some(format!("{} left", self.clock_text(self.left_secs()))),
@@ -1623,7 +1623,7 @@ impl<'a> App<'a> {
                 p
             })
             .collect();
-        let now = chrono::Local::now();
+        let now = jiff::ZonedDateTime::now();
         vec![
             ("left", secs(self.left)),
             ("elapsed", secs(self.elapsed)),
@@ -1642,7 +1642,7 @@ impl<'a> App<'a> {
             ("segment", format!("{} of {}", self.seg + 1, self.plan.len())),
             ("plan", plan.join(" ")),
             ("handover", self.handover_state()),
-            ("local time", now.format("%Y-%m-%d %H:%M:%S%.3f %z (%Z)").to_string()),
+            ("local time", now.strftime("%Y-%m-%d %H:%M:%S%.3f %z (%Z)").to_string()),
         ]
     }
 
@@ -2267,7 +2267,6 @@ mod tests {
 
     #[test]
     fn clock_shows_the_time_of_day() {
-        use chrono::TimeZone;
         let themes = crate::theme::builtin();
         let face = |args: &[&str]| {
             let cli = Cli::try_parse_from(args).unwrap();
@@ -2287,8 +2286,10 @@ mod tests {
                 }],
                 crate::clock::clock_timer(),
             );
-            app.wall =
-                chrono::Local.with_ymd_and_hms(2026, 11, 23, 7, 5, 9).unwrap() + chrono::Duration::milliseconds(456);
+            app.wall = jiff::civil::date(2026, 11, 23)
+                .at(7, 5, 9, 456_000_000)
+                .to_zoned_datetime(jiff::tz::TimeZone::system())
+                .unwrap();
             // Timer keys do nothing to a clock.
             let total = app.timer.total;
             for c in [' ', '+', '-', 'r'] {
@@ -2334,7 +2335,7 @@ mod tests {
             .unwrap();
         // Target is a whole local day: left + now + the UTC offset lands on one
         // (give or take the read gap).
-        let utc_offset = chrono::Local::now().offset().local_minus_utc();
+        let utc_offset = jiff::ZonedDateTime::now().offset().seconds();
         let sum = (left + now).as_secs_f64() + f64::from(utc_offset);
         let off = sum - (sum / 86_400.0).round() * 86_400.0;
         assert!(off.abs() < 0.1, "{off}");
