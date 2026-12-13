@@ -18,7 +18,7 @@ use std::{cell::RefCell, collections::HashMap, rc::Rc};
 
 use crate::{
     font::{Glyphs, NO_OWNER},
-    glow::{blur, from_linear, is_light, mix, rgbf, to_linear, to_rgb},
+    glow::{add_light, blur, is_light, mix, rgbf, to_linear, to_rgb},
     pixels::{block, blocks, encode, halves},
     scene::Scene,
     term::{Cell, Frame},
@@ -1336,7 +1336,7 @@ fn bloom(sc: &Scene, l: &Layout, base: &Frame, f: &mut Frame) {
         if let Some((c, k)) = light[p] {
             col = mix(col, c, k);
         }
-        let col: [f32; 3] = std::array::from_fn(|n| from_linear(to_linear(col[n]) + g[n]));
+        let col = add_light(col, g);
         if before.is_none() && light[p].is_none() && col.iter().zip(rgbf(sc.rest)).all(|(a, b)| (a - b).abs() < 4.0) {
             return None;
         }
@@ -1442,7 +1442,7 @@ fn pixel(a: &Area, p: usize, c: &Colors, on: On, base: Option<Rgb>, rest: Rgb) -
         col = if c.light {
             mix(col, c.lit, glow * 0.5)
         } else {
-            std::array::from_fn(|n| from_linear(to_linear(col[n]) + c.glow[n] * glow))
+            add_light(col, c.glow.map(|v| v * glow))
         };
     }
     // Filaments glow faintly dull red where nothing lit is behind them.
