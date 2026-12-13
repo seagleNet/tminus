@@ -217,12 +217,7 @@ pub fn block(text: &str, scale: usize) -> Glyphs {
     let mut owner = Vec::with_capacity(pw * h);
     for r in 0..h {
         for x in 0..pw {
-            chars.push(match (get(x, 2 * r), get(x, 2 * r + 1)) {
-                (true, true) => '█',
-                (true, false) => '▀',
-                (false, true) => '▄',
-                (false, false) => ' ',
-            });
+            chars.push(crate::pixels::block(get(x, 2 * r), get(x, 2 * r + 1)));
             owner.push(px_owner[x / scale]);
         }
     }

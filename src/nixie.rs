@@ -13,7 +13,7 @@ use crate::{
     effects::Effect,
     font::{Glyphs, NO_OWNER},
     glow::{blur, from_linear, is_light, kernel, mix, to_linear, to_rgb},
-    pixels::{behind, blend, encode, halves},
+    pixels::{behind, blend, block, blocks, encode, halves},
     scene::{Scene, TICK_FX},
     term::{Cell, Frame},
     theme::Rgb,
@@ -1001,12 +1001,9 @@ fn sized(lines: &[Line], tube_w: usize, style: Style) -> Glyphs {
                     // Effects play the wires as half blocks, whatever the pixels.
                     let half_row = py / m;
                     let i = (slot.y + half_row / 2) * w + slot.x + px / m;
-                    chars[i] = match (chars[i], half_row % 2) {
-                        (' ', 0) => '▀',
-                        (' ', _) => '▄',
-                        ('▀', 0) | ('▄', 1) => chars[i],
-                        _ => '█',
-                    };
+                    let [top, bottom] = blocks(chars[i]).unwrap_or_default();
+                    let upper = half_row.is_multiple_of(2);
+                    chars[i] = block(top || upper, bottom || !upper);
                     owner[i] = slot.owner;
                 }
             }
@@ -1325,11 +1322,9 @@ fn played(cells: &[CellAt], w: usize, base: &Frame, f: &Frame) -> Option<Played>
         let Some(cell) = f.get(x, y).filter(|&c| Some(c) != was) else {
             continue;
         };
-        let on = match cell.ch {
-            '▀' => [1.0, 0.0],
-            '▄' => [0.0, 1.0],
-            '█' => [1.0, 1.0],
-            ' ' => [0.0, 0.0],
+        let on = match (cell.ch, blocks(cell.ch)) {
+            (_, Some(halves)) => halves.map(f32::from),
+            (' ', None) => [0.0, 0.0],
             _ => {
                 p.glyphs[k] = Some(cell);
                 [0.35, 0.35]

@@ -1,12 +1,34 @@
-//! Cells as two pixels each (`▀` with the upper pixel as foreground, the
-//! lower as background), as nixie tubes and the VFD draw them, and the
-//! crossfade from an effect's last frame back to rest.
+//! Cells as two pixels each: half blocks for the fonts made of pixels
+//! (block letters, nixie wires, the VFD), the colored cells nixie tubes and
+//! the VFD draw (`▀` with the upper pixel as foreground, the lower as
+//! background), and the crossfade from an effect's last frame back to rest.
 
 use crate::{
     scene::Scene,
     term::{Cell, Frame},
     theme::Rgb,
 };
+
+/// The half block lighting the upper pixel (`top`) and the lower one.
+pub fn block(top: bool, bottom: bool) -> char {
+    match (top, bottom) {
+        (true, true) => '█',
+        (true, false) => '▀',
+        (false, true) => '▄',
+        (false, false) => ' ',
+    }
+}
+
+/// Which pixels a half block `▀▄█` lights, upper and lower (`None` for
+/// anything else, a space too).
+pub fn blocks(ch: char) -> Option<[bool; 2]> {
+    match ch {
+        '▀' => Some([true, false]),
+        '▄' => Some([false, true]),
+        '█' => Some([true, true]),
+        _ => None,
+    }
+}
 
 /// After an effect, the tubes or the VFD cross over to rest in this long.
 pub const REST_FADE: f64 = 0.6;
