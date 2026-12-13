@@ -14,7 +14,7 @@ use crate::{
     clock::{Snapshot, Timer},
     control::json_str,
     effects::{self, Moment, Pools},
-    font, nixie,
+    font, nixie, pixels,
     scene::{Scene, Target, done_pulse},
     term::{Frame, str_width},
     theme::{Rgb, Theme},
@@ -162,7 +162,7 @@ fn draw_canvas(
     let Some((fx, start)) = effect else {
         sc.draw_settled(f);
         if (tubes || vfd) && sc.rest_k < 1.0 {
-            nixie::crossfade(sc, fx_last, f);
+            pixels::crossfade(sc, fx_last, f);
         }
         return false;
     };
@@ -568,8 +568,8 @@ impl<'a> App<'a> {
             || (self.cli.alert > 0.0 && self.urgency() > 0.0)
             || flashing(self.finished_at)
             || flashing(self.switched_at)
-            || self.target.nixie.is_some() && (self.cli.flicker || now - self.fx_end.0 < nixie::REST_FADE)
-            || self.target.vfd.is_some() && now - self.fx_end.0 < nixie::REST_FADE
+            || self.target.nixie.is_some() && (self.cli.flicker || now - self.fx_end.0 < pixels::REST_FADE)
+            || self.target.vfd.is_some() && now - self.fx_end.0 < pixels::REST_FADE
     }
 
     /// How long an idle frame may sleep: until the shown second changes, capped
@@ -1060,7 +1060,7 @@ impl<'a> App<'a> {
             tick_fx: !cli.no_tick_fx,
             urgency: self.urgency(),
             rest: bg.or(self.term_bg).unwrap_or(self.themes[self.theme].bg),
-            rest_k: ((now - self.fx_end.0) / nixie::REST_FADE).clamp(0.0, 1.0) as f32,
+            rest_k: ((now - self.fx_end.0) / pixels::REST_FADE).clamp(0.0, 1.0) as f32,
             blink_dark: self.blink_dark(),
             pulse: self.tube_pulse(now),
         };

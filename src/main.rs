@@ -8,6 +8,7 @@ mod effects;
 mod font;
 mod glow;
 mod nixie;
+mod pixels;
 mod plan;
 mod scene;
 mod term;
