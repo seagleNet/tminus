@@ -157,7 +157,7 @@ symbols) look out of place over the tubes.
 
 ## VFD
 
-![The VFD font in a panel: dot-matrix digits glowing blue-green over their unlit dots with the PLAY indicator lit, then the same timer in 16-segment digits, with the decrypt and print effects playing over them](assets/vfd.gif)
+![The VFD font in a panel: dot-matrix digits glowing blue-green over their unlit dots with the PLAY indicator lit, then the same timer in 16-segment digits, with the decrypt and print effects playing over them](https://raw.githubusercontent.com/seagleNet/tminus/88779f8c5e89701bbdfe0e62ee3dcf5babac216c/assets/vfd.gif)
 
 `--font vfd` draws the clock as a vacuum fluorescent display, like the front
 panel of an AV receiver: blue-green phosphor, the unlit dots and segments
