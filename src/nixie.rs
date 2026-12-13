@@ -512,12 +512,15 @@ fn tip(p: Pt, x: f32, top: f32, len: f32, r: f32) -> f32 {
 /// pass, so crossings get more and ends less. Two Gaussians, fitted to fall
 /// off like `exp(-d / r)` beside a straight wire, where it's 1. The glow is
 /// this at `GLOW_R`; effects light the tubes with it every frame (`bloom`).
-fn halo<const N: usize>(core: &[[f32; N]], w: usize, h: usize, s: f32, r: f32) -> Vec<[f32; N]> {
+/// With `full_res`, wide blurs too run at full resolution: exact (`soft`'s
+/// shortcut is up to about a level off), and quicker for the few lit pixels
+/// of a resting tube's wire, which is worked out once.
+fn halo<const N: usize>(core: &[[f32; N]], w: usize, h: usize, s: f32, r: f32, full_res: bool) -> Vec<[f32; N]> {
     // Weight and sigma (in `r`) of each blur.
     const BLURS: [(f32, f32); 2] = [(0.483, 0.28), (0.517, 1.237)];
     let mut out = vec![[0.0; N]; w * h];
     for (weight, sigma) in BLURS {
-        for (o, b) in out.iter_mut().zip(soft(core, w, h, s, sigma * r)) {
+        for (o, b) in out.iter_mut().zip(soft(core, w, h, s, sigma * r, full_res)) {
             for c in 0..N {
                 o[c] += weight * b[c];
             }
@@ -528,35 +531,55 @@ fn halo<const N: usize>(core: &[[f32; N]], w: usize, h: usize, s: f32, r: f32) -
 
 /// `src` blurred by a Gaussian `sigma` units wide, scaled so a straight
 /// wire's middle stays as bright. Wide blurs run at lower resolution, as
-/// bloom passes do (too soft to tell): a box down, bilinear back up.
-fn soft<const N: usize>(src: &[[f32; N]], w: usize, h: usize, s: f32, sigma: f32) -> Vec<[f32; N]> {
+/// bloom passes do (too soft to tell): each pixel spread bilinearly over
+/// the small pixels around it, and bilinear back up, so the light stays
+/// centered where it was (averaging boxes moved it to the box's middle).
+fn soft<const N: usize>(src: &[[f32; N]], w: usize, h: usize, s: f32, sigma: f32, full_res: bool) -> Vec<[f32; N]> {
     let sigma = sigma * s;
-    let f = (sigma / 1.5).floor().clamp(1.0, 4.0) as usize;
+    let f = if full_res {
+        1
+    } else {
+        (sigma / 1.5).floor().clamp(1.0, 4.0) as usize
+    };
     let (blurred, sigma) = if f == 1 {
         (blur(src, w, h, sigma), sigma)
     } else {
         let (cw, ch) = (w.div_ceil(f), h.div_ceil(f));
+        // Where pixel `j` is among the small pixels: the one up and left of
+        // it, and how far on to the next across and down.
+        let place = |j: usize| {
+            let at = |v: usize| ((v as f32 + 0.5) / f as f32 - 0.5).max(0.0);
+            let (fx, fy) = (at(j % w), at(j / w));
+            let (x0, y0) = (fx as usize, fy as usize);
+            (x0, y0, fx - x0 as f32, fy - y0 as f32)
+        };
+        let cell = |x: usize, y: usize| y.min(ch - 1) * cw + x.min(cw - 1);
         let mut small = vec![[0.0; N]; cw * ch];
-        for (j, v) in src.iter().enumerate() {
-            let to = &mut small[(j / w / f) * cw + j % w / f];
-            for c in 0..N {
-                to[c] += v[c] / (f * f) as f32;
+        for (j, v) in src.iter().enumerate().filter(|(_, v)| v.iter().any(|&c| c != 0.0)) {
+            let (x0, y0, tx, ty) = place(j);
+            for (x, y, k) in [
+                (x0, y0, (1.0 - tx) * (1.0 - ty)),
+                (x0 + 1, y0, tx * (1.0 - ty)),
+                (x0, y0 + 1, (1.0 - tx) * ty),
+                (x0 + 1, y0 + 1, tx * ty),
+            ] {
+                let to = &mut small[cell(x, y)];
+                for c in 0..N {
+                    to[c] += v[c] * k / (f * f) as f32;
+                }
             }
         }
-        let small = blur(&small, cw, ch, sigma / f as f32);
-        let at = |x: usize, y: usize| small[y.min(ch - 1) * cw + x.min(cw - 1)];
+        // Spreading and interpolating widen it (by about f² / 4 in variance,
+        // measured), so the small blur is that much narrower.
+        let small = blur(&small, cw, ch, (sigma * sigma - (f * f) as f32 / 4.0).sqrt() / f as f32);
         let lerp = |a: [f32; N], b: [f32; N], t: f32| std::array::from_fn(|c| a[c] + (b[c] - a[c]) * t);
         let up = (0..w * h).map(|j| {
-            let at_f = |v: usize| (v as f32 + 0.5) / f as f32 - 0.5;
-            let (fx, fy) = (at_f(j % w), at_f(j / w));
-            let (x0, y0) = (fx.max(0.0) as usize, fy.max(0.0) as usize);
-            let (tx, ty) = ((fx - x0 as f32).clamp(0.0, 1.0), (fy - y0 as f32).clamp(0.0, 1.0));
+            let (x0, y0, tx, ty) = place(j);
+            let at = |x, y| small[cell(x, y)];
             let top = lerp(at(x0, y0), at(x0 + 1, y0), tx);
             lerp(top, lerp(at(x0, y0 + 1), at(x0 + 1, y0 + 1), tx), ty)
         });
-        // The box and the interpolation widen it a little.
-        let f = f as f32;
-        (up.collect(), (sigma * sigma + f * f / 8.0).sqrt())
+        (up.collect(), sigma)
     };
     // What a straight wire's middle comes out at, to scale that to 1.
     let width = STROKE.max(1.0 / s);
@@ -790,7 +813,7 @@ impl Field {
         for k in 0..11 {
             let core: Vec<[f32; 1]> = shade.iter().map(|p| [p.core[k]]).collect();
             if core.iter().any(|&[c]| c > 0.0) {
-                for (p, [g]) in shade.iter_mut().zip(halo(&core, self.w, self.h, s, GLOW_R)) {
+                for (p, [g]) in shade.iter_mut().zip(halo(&core, self.w, self.h, s, GLOW_R, true)) {
                     p.halo[k] = g;
                 }
             }
@@ -1665,12 +1688,12 @@ fn light(sc: &Scene, nx: &Layout, slot: &Slot, cells: &[CellAt], p: &Played, f: 
     // As the glow at rest: its color is the wire's at 0.55, in linear light;
     // and 0.8, as an effect's wires are whole pixels in the hotter lit color.
     let strength = lamp * 0.55_f32.powf(2.4) * 0.8;
-    let glow = halo(&p.light, w, h, field.s, GLOW_R);
+    let glow = halo(&p.light, w, h, field.s, GLOW_R, false);
     // On the rim by how near light is (its `near` at rest), and on the
     // streak by how much the tube gives (its lit symbol's wire is all of
     // it), in the color of the light.
     let near = if style.glass {
-        halo(&p.cover, w, h, field.s, NEAR_R)
+        halo(&p.cover, w, h, field.s, NEAR_R, false)
     } else {
         vec![]
     };
@@ -2501,6 +2524,60 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_lone_wire_glows_alike_on_both_sides() {
+        // The 1's upright is the only wire in its tube: its glow is the same
+        // on both sides at every size, also where the wide blur runs at
+        // reduced resolution (`soft`, from about 45 cells).
+        for tube_w in (MIN_TUBE_W..40).chain((40..=120).step_by(5)) {
+            let f = Field::new(tube_w, tube_rows(tube_w), false, 1);
+            let c = f.cathodes(Group::Digits);
+            let (x, y) = (((0.5 + PAD) * f.s) as usize, ((0.8 + f.v0) * f.s) as usize);
+            let glow = |i: usize| c.shade[y * f.w + i].halo[1];
+            for d in 1..=x.min(f.w - 1 - x) {
+                let (l, r) = (glow(x - d), glow(x + d));
+                assert!(
+                    (l - r).abs() < 0.005,
+                    "tube {tube_w}: glow {d} px out {l} on the left, {r} on the right"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn reduced_blurs_keep_the_light_where_it_was() {
+        // A lone line through `soft`'s shortcut (each reduction, the line at
+        // each place in its box): about as even on both sides, and as wide,
+        // as at full resolution; within 0.01, under a level of the glow.
+        let (w, h) = (240, 4);
+        for (s, sigma) in [
+            (27.5, 1.237 * GLOW_R),
+            (45.0, 1.237 * GLOW_R),
+            (60.0, 1.237 * GLOW_R),
+            (27.5, NEAR_R),
+        ] {
+            let f = (sigma * s / 1.5).floor() as usize;
+            assert!(f > 1, "s {s}: not reduced");
+            for x in 120..120 + f {
+                let core: Vec<[f32; 1]> = (0..w * h).map(|j| [f32::from(u8::from(j % w == x))]).collect();
+                let (got, want) = (soft(&core, w, h, s, sigma, false), soft(&core, w, h, s, sigma, true));
+                let at = |v: &[[f32; 1]], i: usize| v[2 * w + i][0];
+                for d in 0..(4.0 * sigma * s) as usize {
+                    let (l, r) = (at(&got, x - d), at(&got, x + d));
+                    assert!(
+                        (l - r).abs() < 0.01,
+                        "s {s} f {f}, x {x}: {d} px out {l} left, {r} right"
+                    );
+                    assert!(
+                        (l - at(&want, x - d)).abs() < 0.01,
+                        "s {s} f {f}, x {x}: {d} px out {l}, full res {}",
+                        at(&want, x - d)
+                    );
+                }
+            }
+        }
+    }
+
     /// A 120 x 36 screen showing `target`, at rest.
     fn scene<'a>(target: &'a crate::scene::Target, themes: &'a [crate::theme::Theme]) -> Scene<'a> {
         Scene {
@@ -2640,7 +2717,7 @@ mod tests {
                 core[y * w + x] = [cover(x.abs_diff(20) as f32 / s, STROKE, 1.0 / s)];
             }
         }
-        let g = halo(&core, w, h, s, GLOW_R);
+        let g = halo(&core, w, h, s, GLOW_R, false);
         let at = |x: usize, y: usize| g[y * w + x][0];
         assert!((at(20, 30) - 1.0).abs() < 0.05, "middle {}", at(20, 30));
         // Like exp(-d / GLOW_R) beside it...
