@@ -250,6 +250,9 @@ pub struct App<'a> {
     /// Showing a timer that runs in another process (`t- ctl attach`):
     /// its segment changes come from there (`sync`), not from `tick`.
     pub viewing: bool,
+    /// Rows of the clock face, without the title: 1 when no big font fit
+    /// and it came out as plain text.
+    face_rows: usize,
     /// With `--clock`: the time of day, sampled with `left` (the timer runs
     /// to a far-off whole minute, so its seconds tick over together).
     wall: chrono::DateTime<chrono::Local>,
@@ -291,6 +294,7 @@ impl<'a> App<'a> {
             demo,
             fx_end: (f64::NEG_INFINITY, Frame::new(0, 0)),
             viewing: false,
+            face_rows: 0,
             wall: chrono::Local::now(),
         };
         app.sample();
@@ -973,6 +977,7 @@ impl<'a> App<'a> {
             // A done-text may wrap; the clock never does.
             self.completed() && cli.done_text.is_some(),
         );
+        self.face_rows = glyphs.h;
         // A clock that fell back from tubes gets the usual gap, or it may not fit.
         let gap = if glyphs.nixie.is_some() { gap } else { 1 };
         let (glyphs, title_row) = match &title {
@@ -1361,7 +1366,14 @@ impl<'a> App<'a> {
                 None => vec![("next: ".into(), col), (span, accent)],
             });
         }
-        parts.extend(self.state_text().map(|t| vec![(t, col)]));
+        // A done-text that only fit as plain text already reads as such right
+        // above: just the overtime here.
+        let state = if self.completed() && self.cli.done_text.is_some() && self.face_rows == 1 {
+            Some(format!("+{}", self.clock_text(self.overtime_secs())))
+        } else {
+            self.state_text()
+        };
+        parts.extend(state.map(|t| vec![(t, col)]));
         if parts.is_empty() {
             return;
         }
@@ -2062,6 +2074,39 @@ mod tests {
             app.on_key(KeyCode::Char('q'), none, 0.0),
             "q quits once the popup is closed"
         );
+    }
+
+    #[test]
+    fn a_plain_done_text_is_not_repeated_below() {
+        let themes = crate::theme::builtin();
+        // Too big for any big font even wrapped (40x7): plain text, and only
+        // the overtime under it. At 95x30 it wraps onto the VFD, and like a
+        // short one in big letters keeps its words below: once either way.
+        let long = "done didy-done, done, done, long text";
+        for (text, w, h, plain) in [(long, 40, 7, true), (long, 95, 30, false), ("BREAK", 120, 40, false)] {
+            let cli = Cli::try_parse_from(["t-", "1m", "--font", "vfd", "--done-text", text]).unwrap();
+            let none = || vec![effects::Kind::Off];
+            let pools = Pools {
+                intro: none(),
+                replay: none(),
+                zero: none(),
+            };
+            let plan = vec![Step {
+                dur: Duration::from_secs(60),
+                label: None,
+                theme: None,
+            }];
+            let mut app = App::new(&cli, pools, &themes, 0, plan, Timer::new(Duration::from_secs(60)));
+            app.resize(w, h);
+            app.remote("sub 5m", 0.0).ok();
+            app.tick(1.0);
+            assert!(app.completed());
+            app.draw(1.0, &mut rand::rng());
+            let shown = app.frame.chars();
+            assert_eq!(shown.matches(text).count(), 1, "{text} at {w}x{h}: {shown:?}");
+            assert!(shown.contains("+00:0"), "{text} at {w}x{h}: overtime shown");
+            assert_eq!(app.face_rows == 1, plain, "{text} at {w}x{h}");
+        }
     }
 
     #[test]
