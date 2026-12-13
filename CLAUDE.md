@@ -105,4 +105,9 @@ effects (highlight, colorshift, spotlights) are invisible in text snapshots.
   (CI only builds and tests it).
 - README GIFs: `vhs/render.sh` (tapes in `vhs/`, output `assets/`, needs vhs + gifsicle). Tapes use a fresh `HOME`, no Omarchy themes, and hidden aliases for flags; re-run after visible changes. The README links them by absolute URL pinned to the full hash of the commit that added them (`raw.githubusercontent.com/.../<sha>/assets/...`, so the crates.io page works and GitHub shows them at once); after re-recording, commit the GIFs, then point the URLs at that commit. Never rewrite `master` history past it.
 - Ideas not done: CHANGELOG.
+- To do, from checking the pixel fonts against Pixel Logic (Michael Azzi; "readability first in small sizes", "never mix pixel scales"):
+  - Nixie, small half-block tubes (from `SMALL_TUBE_W` up to about 14 cells, or in terminals without octants): muddy, as unlit cathodes, glass and glow blur into the few pixels a wire has. Try dropping the unlit cathodes (maybe the glow too) below a size, judged on renders.
+  - VFD, `Look` mixed at small sizes: check whether a 7-segment digit's middle bar comes out 2 dots tall next to 1-dot bars (uneven line weight); unverified.
+  - VFD large titles: always dot matrix in braille, so a different pixel scale from half-block digits (mixels). Low priority.
+  - Nixie hinting: symbols where two wire ends nearly meet (like the 5's tail and upright, fixed in the drawing) may land a column apart at some sizes; only the 5 has a test (`the_fives_tail_ends_under_its_upright`). Check the 2, 3, 9 and letters.
 - Decided against (2026-12-13): debug graphs in braille. Two seconds a cell gives 60s of history, but a row has 4 steps of height instead of `▁`-`█`'s 8 (two rows a graph to keep them), and the effect timeline has to line up: names cut to a few letters, or braille marks with the names on a row of their own. Kept one block character a second.
