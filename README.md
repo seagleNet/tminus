@@ -133,7 +133,7 @@ exactly that look. `--list-themes` and `--list-effects` print what's available.
 
 ## Nixie tubes
 
-![The nixie tube font: tubes run through their digits (slotmachine), tick over with a crossfade, and glow green as the decrypt effect plays over them](https://raw.githubusercontent.com/seagleNet/tminus/e32fde3a7fce6b117e1ecd52db9a867950a2a17f/assets/nixie.gif)
+![The nixie tube font: tubes run through their digits (slotmachine), tick over with a crossfade, and glow green as the decrypt effect plays over them](https://raw.githubusercontent.com/seagleNet/tminus/fc25a1bc870d6f0256cca3cea34570d34976b827/assets/nixie.gif)
 
 `--font nixie` draws the clock as nixie tubes after the IN-8-2: thin neon wires
 in glass, unlit cathodes behind the lit one, glow, and a crossfade as digits
