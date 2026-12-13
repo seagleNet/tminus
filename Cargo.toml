@@ -1,6 +1,6 @@
 [package]
 name = "tminus"
-version = "0.10.1"
+version = "0.10.2"
 edition = "2024"
 rust-version = "1.88"
 description = "A countdown timer for the terminal with animated text effects, styled after Omarchy's screensaver"
