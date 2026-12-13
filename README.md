@@ -16,7 +16,7 @@ that replay every so often.
 - **Themes**: on Omarchy, every installed theme with its real colors (custom
   ones too), defaulting to the active one; built-in versions of the stock themes
   elsewhere; and your own.
-- **Final-seconds alert**: the background (or nixie tubes) pulses with each
+- **Final-seconds alert**: the background (or nixie tubes, or the VFD) pulses with each
   tick. Effects only start if they'll finish before then, so short timers get
   short effects (a 10-second one gets none).
 - **Accurate**: duration timers keep counting through suspend (Linux and
@@ -30,6 +30,9 @@ that replay every so often.
   effects, themes and fonts (24h, or `--clock-format 12h`).
 - **Nixie tubes** (`--font nixie`): neon wire digits in glass tubes, with glow,
   unlit cathodes and their own slot-machine effect (see [Nixie tubes](#nixie-tubes)).
+- **VFD** (`--font vfd`): a vacuum fluorescent display like an AV receiver's,
+  in dot matrix or segments, with glow, the grid mesh and status indicators
+  (see [VFD](#vfd)).
 - Tenths/hundredths of a second, a progress bar, large or small titles, and
   overtime counting after zero.
 
@@ -81,6 +84,7 @@ t- 25m --effect-align 30          # effects finish exactly as the clock hits :30
 t- 25m --done-text BREAK          # a big word instead of 00:00 at the end
 t- 3h --hide-seconds              # 2h 59m instead of 2:59:59
 t- 25m --font nixie --flicker     # nixie tubes (see Nixie tubes below)
+t- 25m --font vfd --vfd-style mixed   # an AV receiver's display (see VFD below)
 t- 25m --sound ~/ding.ogg --exec 'hyprctl notify 1 5000 0 "done"'   # at zero
 t- --until 9:00 --status-pos bottom --status-align right   # status line in the corner
 t- 25m --exit && notify-send "break time"
@@ -150,6 +154,36 @@ unless you pick others with `--effect` (`--effect all`, or
 `all,-matrix`): they work and light the glass, but were
 made for the text fonts, and some (`matrix`, effects that fill the screen with
 symbols) look out of place over the tubes.
+
+## VFD
+
+![The VFD font in a panel: dot-matrix digits glowing blue-green over their unlit dots with the PLAY indicator lit, then the same timer in 16-segment digits, with the decrypt and print effects playing over them](assets/vfd.gif)
+
+`--font vfd` draws the clock as a vacuum fluorescent display, like the front
+panel of an AV receiver: blue-green phosphor, the unlit dots and segments
+faintly visible behind the lit ones, a soft glow, the grid mesh and filament
+wires in front of the phosphor (on bigger displays), and status indicators
+under the digits that light up as the timer runs: `PLAY`, `PAUSE`, `SEQ` (a
+sequence), `ALERT` (the final seconds), `END` and `REMOTE` (`t- ctl attach`),
+each with an icon from your Nerd Font (`--no-nerdfont` for plain symbols, in
+fonts without Nerd Font icons); in a small window, only the icons.
+Digits switch at once, like on the real thing. Too small for that, the display
+is drawn in braille, a braille dot for each display dot.
+
+| To | Use |
+|---|---|
+| build the characters | `--vfd-style matrix` (5x7 dots, the default), `segment` (16 segments), `mixed` (7-segment digits, dot-matrix letters) |
+| change the color | `--vfd-color theme` (the theme's colors), `theme-solid` (one color), `theme-heavy` (drifting) |
+| put it behind glass | `--vfd-panel`: a dark window around the display (it covers a transparent terminal's background there) |
+| switch parts off | `--no-vfd-grid` (mesh and filaments), `--no-vfd-icons`, `--unlit 0`, `--glow 0` |
+| use a font without Nerd Font icons | `--no-nerdfont`: the indicators get plain Unicode symbols |
+| change the look | `--blink` (the colon), `--brightness` |
+
+Every character a terminal can type has a dot-matrix glyph, so `--done-text`
+and titles work in any style (a large title is a line of small dot-matrix text
+under the display). A long `--done-text` wraps onto several lines (at spaces,
+or after `-` and `/`) when that gives bigger characters, left-aligned, the
+shorter lines filled out with unlit positions like a real multi-line display. All effects play over the display.
 
 ## Sequences
 
@@ -276,8 +310,8 @@ alert = 15
 status-pos = "bottom"
 status-align = "right"
 status-time = "now"     # or "left", "off"
-font = "nixie"
-glow = 80               # nixie glow, 0-100
+font = "nixie"           # or "vfd" (with vfd-style = "segment", vfd-panel = true, ...)
+glow = 80               # nixie and VFD glow, 0-100
 background = "dark"     # or "terminal", "theme"
 name = "work"           # timers are called work, then eager-work, ...
 

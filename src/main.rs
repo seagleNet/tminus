@@ -12,6 +12,7 @@ mod scene;
 mod term;
 mod theme;
 mod util;
+mod vfd;
 
 use std::{
     collections::HashMap,
@@ -853,8 +854,19 @@ mod tests {
     #[test]
     fn accents_fold_and_other_text_stays_whole() {
         use crate::font::{self, FontKind};
-        let render =
-            |text, kind, scale| font::render(text, kind, 200, 50, scale, crate::nixie::Style::default(), false).chars;
+        let render = |text, kind, scale| {
+            font::render(
+                text,
+                kind,
+                200,
+                50,
+                scale,
+                crate::nixie::Style::default(),
+                crate::vfd::Style::default(),
+                false,
+            )
+            .chars
+        };
         assert_eq!(font::fold("Café Ölçüm"), "Cafe Olcum");
         // One letter from each run of the table, and ones with no single base letter.
         assert_eq!(
@@ -865,6 +877,7 @@ mod tests {
         for (kind, scale) in [
             (FontKind::Auto, None),
             (FontKind::Nixie, None),
+            (FontKind::Vfd, None),
             (FontKind::Auto, Some(2)),
         ] {
             assert_eq!(

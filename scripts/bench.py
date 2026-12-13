@@ -32,6 +32,10 @@ SCEN = [
     ("nixie decrypt", ["-f", "nixie", "-e", "decrypt"]),
     ("nixie matrix", ["-f", "nixie", "-e", "matrix"]),
     ("nixie binarypath", ["-f", "nixie", "-e", "binarypath"]),
+    ("vfd idle", ["-f", "vfd", "-e", "none"]),
+    ("vfd decrypt", ["-f", "vfd", "-e", "decrypt"]),
+    ("vfd matrix", ["-f", "vfd", "-e", "matrix"]),
+    ("vfd binarypath", ["-f", "vfd", "-e", "binarypath"]),
 ]
 SIZES = [(120, 40), (250, 70)]
 

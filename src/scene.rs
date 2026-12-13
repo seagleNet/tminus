@@ -40,6 +40,13 @@ pub struct Target {
     /// How far the nixie separators have come up during the playing effect:
     /// they only brighten (`nixie::separator`); reset as an effect starts.
     pub sep_lit: std::cell::Cell<f32>,
+    /// The display, with the VFD font: the clock's, and the title's.
+    pub vfd: Option<crate::vfd::Layout>,
+    pub vfd_title: Option<crate::vfd::Layout>,
+    /// The VFD font's look, kept when the text falls back to another font.
+    pub vfd_look: Option<crate::vfd::Style>,
+    /// The VFD's status indicators lit this frame.
+    pub icons: std::cell::Cell<crate::vfd::Icons>,
 }
 
 impl Target {
@@ -54,6 +61,10 @@ impl Target {
             nixie_title: None,
             nixie_look: None,
             sep_lit: std::cell::Cell::new(0.0),
+            vfd: None,
+            vfd_title: None,
+            vfd_look: None,
+            icons: std::cell::Cell::default(),
         }
     }
 
@@ -70,6 +81,13 @@ impl Target {
         }
         self.nixie = g.nixie;
         self.nixie_title = g.nixie_title;
+        if let Some(v) = &g.vfd {
+            self.vfd_look = Some(v.style);
+        }
+        // A VFD switches at once: no tick scramble.
+        let tick = g.vfd.is_none();
+        self.vfd = g.vfd;
+        self.vfd_title = g.vfd_title;
         if g.w != self.w || g.h != self.h {
             self.w = g.w;
             self.h = g.h;
@@ -80,7 +98,7 @@ impl Target {
         for (i, ch) in g.chars.into_iter().enumerate() {
             if self.chars[i] != ch {
                 self.chars[i] = ch;
-                if g.owner[i] < fx_until {
+                if tick && g.owner[i] < fx_until {
                     self.changed[i] = now;
                 }
             }
@@ -150,6 +168,9 @@ impl Scene<'_> {
             // The nixie font's colors, also when it falls back to another font.
             return self.wire_color(i);
         }
+        if self.t.vfd_look.is_some() {
+            return self.vfd_color(i);
+        }
         self.gradient_color(i, true)
     }
 
@@ -178,7 +199,7 @@ impl Scene<'_> {
             col = col.scale(0.7 + 0.1 * wave(self.now, 2.5));
         } else if self.done {
             let k = done_pulse(self.now);
-            col = if self.t.nixie_look.is_some() {
+            col = if self.t.nixie_look.is_some() || self.t.vfd_look.is_some() {
                 // Tubes flare in their own color rather than fade to the flash color.
                 col.scale(0.75 + 0.5 * k)
             } else {
@@ -192,6 +213,15 @@ impl Scene<'_> {
     pub fn settled(&self, i: usize) -> Option<Cell> {
         let ch = self.ch(i);
         let age = self.now - self.t.changed[i];
+        if self.t.vfd.is_some() {
+            // The display's lit pixels, and a title under it: its own, or plain text.
+            let lit = self.rc(i).0 < self.t.title_row || self.t.vfd_title.is_some();
+            return (ch != ' ').then(|| Cell {
+                ch,
+                fg: if lit { self.vfd_lit_color(i) } else { self.vfd_color(i) },
+                bg: None,
+            });
+        }
         if self.t.nixie.is_some() {
             // Nixie wires, fading over (see `nixie::draw`) rather than
             // scrambling, in the color they're lit in (so effects end on it),
@@ -241,20 +271,25 @@ impl Scene<'_> {
     }
 
     pub fn draw_settled(&self, f: &mut Frame) {
-        match &self.t.nixie {
-            Some(nx) => {
+        match (&self.t.nixie, &self.t.vfd) {
+            (Some(nx), _) => {
                 crate::nixie::draw(self, nx, f, true);
                 self.draw_title(f);
             }
-            None => self.draw_cells(f, 0),
+            (_, Some(v)) => {
+                crate::vfd::draw(self, v, f, true);
+                self.draw_title(f);
+            }
+            _ => self.draw_cells(f, 0),
         }
     }
 
     /// The title under the clock, at rest.
     pub fn draw_title(&self, f: &mut Frame) {
-        match &self.t.nixie_title {
-            Some(nx) => crate::nixie::draw(self, nx, f, true),
-            None => self.draw_cells(f, self.t.title_row.saturating_mul(self.t.w).min(self.len())),
+        match (&self.t.nixie_title, &self.t.vfd_title) {
+            (Some(nx), _) => crate::nixie::draw(self, nx, f, true),
+            (_, Some(v)) => crate::vfd::draw(self, v, f, true),
+            _ => self.draw_cells(f, self.t.title_row.saturating_mul(self.t.w).min(self.len())),
         }
     }
 

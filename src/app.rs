@@ -158,15 +158,21 @@ fn draw_canvas(
     f: &mut Frame,
 ) -> bool {
     let tubes = sc.t.nixie.is_some() || sc.t.nixie_title.is_some();
+    let vfd = sc.t.vfd.is_some() || sc.t.vfd_title.is_some();
     let Some((fx, start)) = effect else {
         sc.draw_settled(f);
-        if tubes && sc.rest_k < 1.0 {
+        if (tubes || vfd) && sc.rest_k < 1.0 {
             nixie::crossfade(sc, fx_last, f);
         }
         return false;
     };
     let t = (now - *start) as f32;
-    if !tubes || fx.keeps_tubes() {
+    if vfd {
+        // The effect plays the lit pixels over the display drawn unlit.
+        let done = crate::vfd::under_effect(sc, f, |f| fx.draw(sc, t, f));
+        fx_last.clone_from(f);
+        done
+    } else if !tubes || fx.keeps_tubes() {
         fx.draw(sc, t, f)
     } else {
         // The effect plays the nixie wires over the glass, and lights it.
@@ -559,6 +565,7 @@ impl<'a> App<'a> {
             || flashing(self.finished_at)
             || flashing(self.switched_at)
             || self.target.nixie.is_some() && (self.cli.flicker || now - self.fx_end.0 < nixie::REST_FADE)
+            || self.target.vfd.is_some() && now - self.fx_end.0 < nixie::REST_FADE
     }
 
     /// How long an idle frame may sleep: until the shown second changes, capped
@@ -962,6 +969,7 @@ impl<'a> App<'a> {
             (sh - self.footer_height() - edges - title_h - 2).max(1) as usize,
             cli.scale.map(usize::from),
             self.nixie_style(),
+            self.vfd_style(),
             // A done-text may wrap; the clock never does.
             self.completed() && cli.done_text.is_some(),
         );
@@ -973,6 +981,7 @@ impl<'a> App<'a> {
         };
         self.target.title_row = title_row;
         self.target.nixie_look = (cli.font == font::FontKind::Nixie).then(|| self.nixie_style());
+        self.target.vfd_look = (cli.font == font::FontKind::Vfd).then(|| self.vfd_style());
         let relayout = self.target.update(glyphs, now, fx_until);
         self.layout_key = Some(key);
         relayout
@@ -1032,6 +1041,7 @@ impl<'a> App<'a> {
         let oy = top + (sh - top - bottom - th - self.footer_height()) / 2;
 
         let bg = self.alert_bg(now).or_else(|| self.fill());
+        self.target.icons.set(self.icons());
         let sc = Scene {
             t: &self.target,
             ox,
@@ -1217,7 +1227,7 @@ impl<'a> App<'a> {
     /// instead: `alert_pulse`).
     fn alert_bg(&self, now: f64) -> Option<Rgb> {
         let p = self.alert_pulse(now);
-        if p <= 0.0 || self.target.nixie.is_some() {
+        if p <= 0.0 || self.flares() {
             return None;
         }
         let theme = &self.themes[self.theme];
@@ -1227,13 +1237,15 @@ impl<'a> App<'a> {
         Some(rest.lerp(theme.alert, p))
     }
 
-    /// The alert pulse for nixie tubes to flare with (0 with other fonts).
+    /// Whether the alert flares the clock (nixie tubes, VFD) rather than
+    /// flashing the background, which would rewrite the whole screen each frame.
+    fn flares(&self) -> bool {
+        self.target.nixie.is_some() || self.target.vfd.is_some()
+    }
+
+    /// The alert pulse for nixie tubes and VFDs to flare with (0 with other fonts).
     fn tube_pulse(&self, now: f64) -> f32 {
-        if self.target.nixie.is_some() {
-            self.alert_pulse(now)
-        } else {
-            0.0
-        }
+        if self.flares() { self.alert_pulse(now) } else { 0.0 }
     }
 
     /// The alert pulse, 0..1: on every second tick in the final window, then
@@ -1528,6 +1540,10 @@ impl<'a> App<'a> {
             "nixie tubes"
         } else if self.target.nixie_look.is_some() {
             "nixie fallback (tubes don't fit)"
+        } else if self.target.vfd.is_some() {
+            "vfd"
+        } else if self.target.vfd_look.is_some() {
+            "vfd fallback (doesn't fit)"
         } else {
             "-"
         };
@@ -1824,6 +1840,36 @@ impl<'a> App<'a> {
         }
     }
 
+    /// The VFD options. A clock has no timer state to show: no indicators.
+    fn vfd_style(&self) -> crate::vfd::Style {
+        let cli = self.cli;
+        crate::vfd::Style {
+            look: cli.vfd_style,
+            tint: cli.vfd_color,
+            unlit: f32::from(cli.unlit) / 100.0,
+            glow: f32::from(cli.glow) / 100.0,
+            brightness: f32::from(cli.brightness) / 100.0,
+            grid: !cli.no_vfd_grid,
+            panel: cli.vfd_panel,
+            icons: !cli.no_vfd_icons && !cli.clock,
+            nerd: !cli.no_nerdfont,
+            blink: cli.blink,
+        }
+    }
+
+    /// The VFD's indicators as the timer stands.
+    fn icons(&self) -> crate::vfd::Icons {
+        let paused = self.timer.paused();
+        crate::vfd::Icons {
+            play: !paused && self.finished_at.is_none(),
+            pause: paused,
+            seq: self.plan.len() > 1,
+            alert: self.in_final_seconds() && self.finished_at.is_none(),
+            end: self.finished_at.is_some(),
+            remote: self.viewing,
+        }
+    }
+
     /// The title when large in nixie tubes (with that font, if they fit),
     /// else in the 3-row block font (if it has only characters the font
     /// knows and fits); otherwise as a line of text.
@@ -1834,6 +1880,12 @@ impl<'a> App<'a> {
         if self.title_large
             && self.cli.font == font::FontKind::Nixie
             && let Some(g) = nixie::title(&big, max_w, self.nixie_style())
+        {
+            return g;
+        }
+        if self.title_large
+            && self.cli.font == font::FontKind::Vfd
+            && let Some(g) = crate::vfd::title(&big, max_w, self.vfd_style())
         {
             return g;
         }

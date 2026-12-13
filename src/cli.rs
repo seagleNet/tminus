@@ -8,6 +8,7 @@ use crate::{
     effects,
     font::FontKind,
     nixie::{Separator, SmallTubes, Tint},
+    vfd::{Look as VfdLook, Tint as VfdTint},
 };
 
 /// Keybindings shown in the `h` popup. `--help` lists the same keys; a test
@@ -271,19 +272,19 @@ pub struct Cli {
     #[arg(long, hide = true, overrides_with = "glass_tip")]
     pub no_glass_tip: bool,
 
-    /// How strongly the unlit symbols behind the lit one show (0 = not at all)
+    /// How strongly the unlit symbols (nixie) or dots and segments (vfd) show (0 = not at all)
     #[arg(long, default_value_t = 30, value_name = "0-100", value_parser = clap::value_parser!(u8).range(0..=100),
-          help_heading = "Nixie font")]
+          help_heading = "Nixie and VFD fonts")]
     pub unlit: u8,
 
     /// How strongly the digits glow (0 = not at all)
     #[arg(long, default_value_t = 60, value_name = "0-100", value_parser = clap::value_parser!(u8).range(0..=100),
-          help_heading = "Nixie font")]
+          help_heading = "Nixie and VFD fonts")]
     pub glow: u8,
 
     /// How bright the lit digits are, glow included (--glow sets the glow's share)
     #[arg(long, default_value_t = 100, value_name = "1-100", value_parser = clap::value_parser!(u8).range(1..=100),
-          help_heading = "Nixie font")]
+          help_heading = "Nixie and VFD fonts")]
     pub brightness: u8,
 
     /// How small tubes are drawn: octants (crisp wires, no glow) where the terminal draws them, or half blocks
@@ -299,7 +300,7 @@ pub struct Cli {
     pub separator: Separator,
 
     /// Blink the separator: lit one second, dark the next
-    #[arg(long, overrides_with = "no_blink", help_heading = "Nixie font")]
+    #[arg(long, overrides_with = "no_blink", help_heading = "Nixie and VFD fonts")]
     pub blink: bool,
     #[arg(long, hide = true, overrides_with = "blink")]
     pub no_blink: bool,
@@ -315,6 +316,38 @@ pub struct Cli {
     pub no_effect_glow: bool,
     #[arg(long, hide = true, overrides_with = "no_effect_glow")]
     pub effect_glow: bool,
+
+    /// How the VFD's characters are built: a 5x7 dot matrix, 16 segments, or 7-segment digits with dot-matrix letters
+    #[arg(long, value_enum, default_value_t = VfdLook::Matrix, value_name = "STYLE", help_heading = "VFD font")]
+    pub vfd_style: VfdLook,
+
+    /// Color of the lit VFD
+    #[arg(long, value_enum, default_value_t = VfdTint::Phosphor, value_name = "COLOR", help_heading = "VFD font")]
+    pub vfd_color: VfdTint,
+
+    /// Put the VFD behind a dark glass panel (covers a transparent terminal's background there)
+    #[arg(long, overrides_with = "no_vfd_panel", help_heading = "VFD font")]
+    pub vfd_panel: bool,
+    #[arg(long, hide = true, overrides_with = "vfd_panel")]
+    pub no_vfd_panel: bool,
+
+    /// Don't draw the grid mesh and filament wires in front of the VFD's phosphor
+    #[arg(long, overrides_with = "vfd_grid", help_heading = "VFD font")]
+    pub no_vfd_grid: bool,
+    #[arg(long, hide = true, overrides_with = "no_vfd_grid")]
+    pub vfd_grid: bool,
+
+    /// Don't show the VFD's status indicators (PLAY, PAUSE, SEQ, ALERT, END, REMOTE)
+    #[arg(long, overrides_with = "vfd_icons", help_heading = "VFD font")]
+    pub no_vfd_icons: bool,
+    #[arg(long, hide = true, overrides_with = "no_vfd_icons")]
+    pub vfd_icons: bool,
+
+    /// Draw icons (the VFD's indicators) as plain Unicode symbols, for fonts without Nerd Font icons
+    #[arg(long, overrides_with = "nerdfont")]
+    pub no_nerdfont: bool,
+    #[arg(long, hide = true, overrides_with = "no_nerdfont")]
+    pub nerdfont: bool,
 
     /// Don't scramble digits as they tick
     #[arg(long, overrides_with = "tick_fx")]
@@ -829,7 +862,10 @@ mod tests {
                 .collect()
         };
         assert_eq!(complete("--fo"), ["--font"]);
-        assert_eq!(complete("--font "), ["auto", "shadow", "block", "plain", "nixie"]);
+        assert_eq!(
+            complete("--font "),
+            ["auto", "shadow", "block", "plain", "nixie", "vfd"]
+        );
         // Options after several durations, and comma-separated lists.
         assert!(complete("25m 5m --ef").contains(&"--effect".to_string()));
         assert_eq!(complete("--effect rain,bu"), ["rain,burn", "rain,bubbles"]);

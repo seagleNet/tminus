@@ -13,6 +13,9 @@ pub struct Glyphs {
     /// The tubes, for the nixie font: the clock's, and the title's under it.
     pub nixie: Option<crate::nixie::Layout>,
     pub nixie_title: Option<crate::nixie::Layout>,
+    /// The display, for the VFD font: the clock's, and the title's under it.
+    pub vfd: Option<crate::vfd::Layout>,
+    pub vfd_title: Option<crate::vfd::Layout>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, clap::ValueEnum)]
@@ -27,6 +30,8 @@ pub enum FontKind {
     Plain,
     /// Nixie tubes (see the nixie options).
     Nixie,
+    /// A vacuum fluorescent display, like an AV receiver's (see the VFD options).
+    Vfd,
 }
 
 // ANSI Shadow digits. Each row of a glyph has the same width.
@@ -228,6 +233,8 @@ pub fn block(text: &str, scale: usize) -> Glyphs {
         owner,
         nixie: None,
         nixie_title: None,
+        vfd: None,
+        vfd_title: None,
     }
 }
 
@@ -263,6 +270,8 @@ fn from_rows(rows: &[Vec<(char, usize)>]) -> Glyphs {
         owner,
         nixie: None,
         nixie_title: None,
+        vfd: None,
+        vfd_title: None,
     }
 }
 
@@ -294,6 +303,15 @@ pub fn stack(top: &Glyphs, gap: usize, bottom: &Glyphs) -> (Glyphs, usize) {
         n.dy += by;
         n
     });
+    let vfd = top.vfd.clone().map(|mut v| {
+        v.dx += tx;
+        v
+    });
+    let vfd_title = bottom.vfd.clone().map(|mut v| {
+        v.dx += bx;
+        v.dy += by;
+        v
+    });
     (
         Glyphs {
             w,
@@ -302,6 +320,8 @@ pub fn stack(top: &Glyphs, gap: usize, bottom: &Glyphs) -> (Glyphs, usize) {
             owner,
             nixie,
             nixie_title,
+            vfd,
+            vfd_title,
         },
         by,
     )
@@ -327,6 +347,7 @@ pub fn fold(text: &str) -> String {
 /// Render `text` with `kind`, falling back to smaller fonts if it won't fit
 /// in `max_w` x `max_h`.
 /// With `scale`, the block font is used at exactly that size if it fits.
+#[allow(clippy::too_many_arguments, reason = "the text, its room and each font's options")]
 pub fn render(
     text: &str,
     kind: FontKind,
@@ -334,6 +355,7 @@ pub fn render(
     max_h: usize,
     scale: Option<usize>,
     nixie: crate::nixie::Style,
+    vfd: crate::vfd::Style,
     wrap: bool,
 ) -> Glyphs {
     let fits = |g: &Glyphs| g.w <= max_w && g.h <= max_h;
@@ -352,6 +374,10 @@ pub fn render(
             Some(g) => return g,
             None => FontKind::Auto,
         },
+        FontKind::Vfd => match crate::vfd::glyphs(text, max_w, max_h, vfd, wrap) {
+            Some(g) => return g,
+            None => FontKind::Auto,
+        },
         k => k,
     };
     let kind = match kind {
@@ -366,7 +392,7 @@ pub fn render(
             if fits(&g) {
                 g
             } else {
-                render(plain_text, FontKind::Auto, max_w, max_h, None, nixie, wrap)
+                render(plain_text, FontKind::Auto, max_w, max_h, None, nixie, vfd, wrap)
             }
         }
         FontKind::Block => {
@@ -378,7 +404,7 @@ pub fn render(
             let g = block(text, s);
             if fits(&g) { g } else { plain(plain_text) }
         }
-        FontKind::Auto | FontKind::Nixie => {
+        FontKind::Auto | FontKind::Nixie | FontKind::Vfd => {
             let g = shadow(text);
             if fits(&g) {
                 return g;

@@ -576,7 +576,7 @@ fn kernel(sigma: f32) -> impl Iterator<Item = (isize, f32)> {
 
 /// `src` (`w` x `h`) blurred by a Gaussian, along rows then down columns.
 /// The first pass spreads only lit pixels (effects and wires light few).
-fn blur<const N: usize>(src: &[[f32; N]], w: usize, h: usize, sigma: f32) -> Vec<[f32; N]> {
+pub(crate) fn blur<const N: usize>(src: &[[f32; N]], w: usize, h: usize, sigma: f32) -> Vec<[f32; N]> {
     let k: Vec<(isize, f32)> = kernel(sigma).collect();
     let mut row = vec![[0.0; N]; w * h];
     for (j, v) in src.iter().enumerate().filter(|(_, v)| v.iter().any(|&c| c != 0.0)) {
@@ -1068,6 +1068,8 @@ fn sized(lines: &[Line], tube_w: usize, style: Style) -> Glyphs {
             field,
         }),
         nixie_title: None,
+        vfd: None,
+        vfd_title: None,
     }
 }
 
@@ -1239,12 +1241,12 @@ fn glow_onto(col: [f32; 3], c: Colors, g: f32) -> [f32; 3] {
 
 /// An sRGB channel value (0..=255) in linear light (0..=1), and back, from
 /// tables: `powf` for each pixel made `theme-heavy` half as slow again.
-fn to_linear(v: f32) -> f32 {
+pub(crate) fn to_linear(v: f32) -> f32 {
     static TABLE: LazyLock<[f32; 256]> = LazyLock::new(|| std::array::from_fn(|i| linear_exact(i as f32)));
     TABLE[round_in(v, 255.0)]
 }
 
-fn from_linear(v: f32) -> f32 {
+pub(crate) fn from_linear(v: f32) -> f32 {
     const STEPS: usize = 4096;
     static TABLE: LazyLock<Vec<f32>> =
         LazyLock::new(|| (0..=STEPS).map(|i| srgb_exact(i as f32 / STEPS as f32)).collect());
@@ -1332,7 +1334,7 @@ fn colon_pixel(px: f32, rest: Rgb, at: &SepPx, k: f32, c: Colors, glow: f32) -> 
 }
 
 /// Whether `bg` is a light background.
-fn is_light(Rgb(r, g, b): Rgb) -> bool {
+pub(crate) fn is_light(Rgb(r, g, b): Rgb) -> bool {
     f32::from(r) * 0.3 + f32::from(g) * 0.6 + f32::from(b) * 0.1 > 128.0
 }
 
@@ -1368,7 +1370,8 @@ pub fn crossfade(sc: &Scene, from: &Frame, f: &mut Frame) {
     let (w, h) = (f.w, f.h);
     for (x, y) in (0..h).flat_map(|y| (0..w).map(move |x| (x, y))) {
         let (was, now) = (from.get(x, y), f.get(x, y));
-        if was == now {
+        // Text and braille at rest (a title, a small VFD) aren't pixels: they show as they are.
+        if was == now || now.is_some_and(|c| !"▀▄█ ".contains(c.ch)) {
             continue;
         }
         let (a, b) = (halves(was), halves(now));
@@ -1414,7 +1417,7 @@ fn slot_cells<'a>(sc: &'a Scene, nx: &'a Layout) -> impl Iterator<Item = (&'a Sl
 }
 
 /// A cell's upper and lower pixel (`None`: nothing drawn there).
-fn halves(c: Option<Cell>) -> [Option<Rgb>; 2] {
+pub(crate) fn halves(c: Option<Cell>) -> [Option<Rgb>; 2] {
     match c {
         None => [None, None],
         Some(c) => match c.ch {
@@ -1427,7 +1430,7 @@ fn halves(c: Option<Cell>) -> [Option<Rgb>; 2] {
 }
 
 /// A cell showing pixels `top` and `bottom`.
-fn encode(top: Option<Rgb>, bottom: Option<Rgb>) -> Option<Cell> {
+pub(crate) fn encode(top: Option<Rgb>, bottom: Option<Rgb>) -> Option<Cell> {
     match (top, bottom) {
         (Some(t), b) => Some(Cell {
             ch: '▀', fg: t, bg: b

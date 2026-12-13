@@ -1229,7 +1229,7 @@ impl Effect for Decrypt {
 
 // --- print --------------------------------------------------------------------
 
-/// print: each row is typed on the bottom line, every character passing
+/// print: each row is typed on the bottom line (of the text), every character passing
 /// through block shades from white to its color; at the end of a row the
 /// paper feeds up a line, and the print head appears and slides back to
 /// where the next row starts, then disappears.
@@ -1250,7 +1250,12 @@ const PRINT_SHADE: f32 = 15.0 / 60.0;
 pub const PRINT_RETURNS: f32 = 2.0;
 
 pub fn print(sc: &Scene, _rng: &mut impl Rng) -> Box<dyn Effect> {
-    let th = sc.th();
+    // The paper's line is the last row with text: blank rows under it (a
+    // VFD's indicators and panel) are left alone.
+    let th = (0..sc.th())
+        .rev()
+        .find(|&r| last_ink(sc, r).is_some())
+        .map_or(sc.th(), |r| r + 1);
     let ends: Vec<Option<usize>> = (0..th).map(|r| last_ink(sc, r)).collect();
     let total: usize = ends.iter().flatten().map(|last| last + 1).sum();
     // tte types 2 characters a frame; faster on a big clock so it stays short.

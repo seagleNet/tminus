@@ -391,10 +391,12 @@ mod tests {
         const SHORT: f32 = 5.0;
         let themes = theme::builtin();
         let nixie = crate::nixie::glyphs("24:59", 120, 36, crate::nixie::Style::default(), false).expect("fits");
+        let vfd = |t, w, h| crate::vfd::glyphs(t, w, h, crate::vfd::Style::default(), false).expect("fits");
         let layouts = [
             (font::shadow("24:59"), 120, 36),
             (font::block("1:24:59", 3), 220, 64),
             (nixie, 120, 36),
+            (vfd("24:59", 160, 45), 160, 45),
         ];
         let mut report = vec![];
         for (g, sw, sh) in layouts {
@@ -447,6 +449,7 @@ mod tests {
     #[ignore = "a measuring tool, not a check"]
     fn measure_durations() {
         let nixie = |t, w, h| crate::nixie::glyphs(t, w, h, crate::nixie::Style::default(), false).expect("fits");
+        let vfd = |t, w, h| crate::vfd::glyphs(t, w, h, crate::vfd::Style::default(), false).expect("fits");
         let themes = theme::builtin();
         let layouts = [
             (font::shadow("24:59"), 80, 24),
@@ -457,6 +460,8 @@ mod tests {
             (nixie("24:59", 120, 36), 120, 36),
             (nixie("1:24:59", 220, 64), 220, 64),
             (nixie("59", 80, 24), 80, 24),
+            (vfd("24:59", 160, 45), 160, 45),
+            (vfd("1:24:59", 250, 70), 250, 70),
         ];
         for &kind in Kind::value_variants() {
             let mut worst: f32 = 0.0;
@@ -470,6 +475,8 @@ mod tests {
                         owner: g.owner.clone(),
                         nixie: g.nixie.clone(),
                         nixie_title: g.nixie_title.clone(),
+                        vfd: g.vfd.clone(),
+                        vfd_title: g.vfd_title.clone(),
                     },
                     0.0,
                     usize::MAX,
