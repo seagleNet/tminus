@@ -19,7 +19,7 @@ use std::{cell::RefCell, collections::HashMap, rc::Rc};
 use crate::{
     font::{Glyphs, NO_OWNER},
     glow::{blur, from_linear, is_light, mix, rgbf, to_linear},
-    pixels::{encode, halves},
+    pixels::{block, blocks, encode, halves},
     scene::Scene,
     term::{Cell, Frame},
     theme::Rgb,
@@ -1067,12 +1067,7 @@ fn build(rows: &[Row], mode: Mode, style: Style) -> Glyphs {
     for cy in 0..g.ah {
         for cx in 0..g.aw {
             let ch = match mode {
-                Mode::Half(_) => match (on(2 * cy * pw + cx), on((2 * cy + 1) * pw + cx)) {
-                    (true, true) => '█',
-                    (true, false) => '▀',
-                    (false, true) => '▄',
-                    (false, false) => ' ',
-                },
+                Mode::Half(_) => block(on(2 * cy * pw + cx), on((2 * cy + 1) * pw + cx)),
                 Mode::Braille(_) => match area.cells[cy * g.aw + cx].0 {
                     0 => ' ',
                     bits => char::from_u32(0x2800 + u32::from(bits)).unwrap_or(' '),
@@ -1282,8 +1277,9 @@ fn bloom(sc: &Scene, l: &Layout, base: &Frame, f: &mut Frame) {
         if now == base.get(x, y) {
             continue;
         }
-        if let Some(c) = now.filter(|c| "▀▄█".contains(c.ch)) {
-            let [top, bottom] = [c.ch != '▄', c.ch != '▀'];
+        if let Some(c) = now
+            && let Some([top, bottom]) = blocks(c.ch)
+        {
             let o = a.owners[ar * l.aw + ac];
             let home = o != NO_OWNER && whole[o];
             let p = 2 * ar * pw + ac;
