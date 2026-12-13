@@ -6,6 +6,7 @@ mod control;
 mod debug;
 mod effects;
 mod font;
+mod glow;
 mod nixie;
 mod plan;
 mod scene;

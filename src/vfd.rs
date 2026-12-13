@@ -18,7 +18,8 @@ use std::{cell::RefCell, collections::HashMap, rc::Rc};
 
 use crate::{
     font::{Glyphs, NO_OWNER},
-    nixie::{blur, encode, from_linear, halves, is_light, to_linear},
+    glow::{blur, from_linear, is_light, mix, rgbf, to_linear},
+    nixie::{encode, halves},
     scene::Scene,
     term::{Cell, Frame},
     theme::Rgb,
@@ -1415,15 +1416,6 @@ impl Scene<'_> {
             light,
         }
     }
-}
-
-fn rgbf(c: Rgb) -> [f32; 3] {
-    [f32::from(c.0), f32::from(c.1), f32::from(c.2)]
-}
-
-fn mix(a: [f32; 3], b: Rgb, k: f32) -> [f32; 3] {
-    let b = rgbf(b);
-    std::array::from_fn(|n| a[n] + (b[n] - a[n]) * k)
 }
 
 /// What a pixel shows.
