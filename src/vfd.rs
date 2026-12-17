@@ -1852,6 +1852,27 @@ mod tests {
     }
 
     #[test]
+    fn braille_bars_are_alike() {
+        // In braille, every bar a column (horizontal ones) and a row (the
+        // side bars) cross is as many dots thick as the others.
+        for (face, across) in [(Face::Seg7(SEG7[8]), 2.5), (Face::Seg16(0x4BFF), 1.4)] {
+            for b in 1..=3 {
+                let sl = raster_braille(face, b);
+                let x = (across * b as f32) as usize;
+                let y = (1.9 * b as f32) as usize;
+                let column: Vec<f32> = (0..sl.h).map(|y| sl.lit[y * sl.w + x]).collect();
+                let row = &sl.lit[y * sl.w..(y + 1) * sl.w];
+                let (hs, vs) = (runs(&column), runs(row));
+                assert_eq!(hs.len(), 3, "{face:?} b {b}: {column:?}");
+                assert!(vs.len() >= 2, "{face:?} b {b}: {row:?}");
+                for bar in hs.iter().chain(&vs) {
+                    assert_eq!(bar.len(), hs[0].len(), "{face:?} b {b}: {column:?} / {row:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
     fn a_small_zeros_sides_have_no_gap() {
         // Down the middle of each side bar of a `0`, lit all the way from the
         // top bar to the bottom one at small sizes; with a gap at big ones.
