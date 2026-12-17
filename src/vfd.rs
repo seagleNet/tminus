@@ -469,12 +469,10 @@ fn diag(x0: f32, y0: f32, x1: f32, y1: f32) -> Vec<Pt> {
     }
 }
 
-/// The 16 segments, in `SEG16` order.
-/// The sixteen segments; with `snap` (pixels a pitch), every bar sits on the
-/// pixels alike (`on_grid`).
-fn seg16_polys(snap: Option<usize>) -> Vec<Vec<Pt>> {
+/// The 16 segments, in `SEG16` order, every bar on `grid` alike (`on_grid`).
+fn seg16_polys(grid: Grid) -> Vec<Vec<Pt>> {
     let (t, g) = (SEG16_T, SEG_GAP);
-    let center = on_grid(t, snap);
+    let center = on_grid(t, grid);
     let (xl, xc, xr) = (
         center(t / 2.0),
         center(GLYPH_W as f32 / 2.0),
@@ -510,45 +508,72 @@ fn seg16_polys(snap: Option<usize>) -> Vec<Vec<Pt>> {
     ]
 }
 
-/// The 7 segments, `a` to `g`. Their centerlines fall on the middle of
-/// dots 0, 3 and 6 down and 0 and 4 across, so in braille a dot to a
-/// pitch they come out as a dot-matrix 7-segment digit.
-/// Where bars `t` pitches thick go at `snap` pixels a pitch: each moved by
-/// under a pixel so its center is on a pixel edge, or on a pixel's middle,
-/// the same for all of them. Every bar then lights its rows (or columns)
-/// alike, its soft edge the same on both sides, so the glow is even around
-/// all of them; otherwise one bar ended exactly on a pixel (crisp there)
-/// where another straddled two rows (both half lit). Of the two, the one
-/// with a full row whose soft edges come nearest half lit. Without `snap`
-/// (braille), the bars stay where they are.
-fn on_grid(t: f32, snap: Option<usize>) -> impl Fn(f32) -> f32 {
-    let off = snap.map_or(0.0, |s| {
-        let w = t * s as f32;
-        // The soft edge and the full rows: centered on an edge, or a middle.
-        let edge = ((w / 2.0).fract(), 2.0 * (w / 2.0).floor());
-        let middle = (((w - 1.0) / 2.0).fract(), 1.0 + 2.0 * ((w - 1.0) / 2.0).floor());
-        let score = |(soft, full): (f32, f32)| {
-            if full < 1.0 { f32::MAX } else { (soft - 0.5).abs() }
-        };
-        if score(middle) < score(edge) { 0.5 } else { 0.0 }
-    });
-    move |v: f32| {
-        snap.map_or(v, |s| {
-            let sf = s as f32;
-            (((v + 0.5) * sf - off).round() + off) / sf - 0.5
-        })
-    }
+/// What segment bars are placed on: half-block pixels or braille dots, so
+/// many a pitch.
+#[derive(Clone, Copy)]
+enum Grid {
+    Pixels(usize),
+    Dots(usize),
 }
 
-/// The seven segments; with `joined`, the side bars end flat in the middle
-/// and meet there. With `snap` (pixels a pitch), every bar sits on the
-/// pixels alike (`on_grid`).
-fn seg7_polys(joined: bool, snap: Option<usize>) -> Vec<Vec<Pt>> {
+/// Where bars `t` pitches thick go on `grid`: each moved by under a pixel
+/// (or dot) so its center is on an edge, or on a middle, the same for all
+/// of them, so every bar is as thick as the others.
+///
+/// In pixels each bar then lights its rows (or columns) alike, its soft
+/// edge the same on both sides, so the glow is even around all of them;
+/// otherwise one bar ended exactly on a pixel (crisp there) where another
+/// straddled two rows (both half lit). Of the two, the one with a full row
+/// whose soft edges come nearest half lit.
+///
+/// A braille dot is lit or not (lit where a bar covers its center): of the
+/// two, the one that lights a number of dots across nearest the bar's
+/// thickness, at least one. Unplaced, at 2 dots a pitch a middle bar lit 2
+/// rows next to 1-row bars.
+fn on_grid(t: f32, grid: Grid) -> impl Fn(f32) -> f32 {
+    let (n, shift) = match grid {
+        Grid::Pixels(s) => (s, 0.5),
+        Grid::Dots(b) => (b, 0.0),
+    };
+    let w = t * n as f32;
+    let off = match grid {
+        Grid::Pixels(_) => {
+            // The soft edge and the full rows: centered on an edge, or a middle.
+            let edge = ((w / 2.0).fract(), 2.0 * (w / 2.0).floor());
+            let middle = (((w - 1.0) / 2.0).fract(), 1.0 + 2.0 * ((w - 1.0) / 2.0).floor());
+            let score = |(soft, full): (f32, f32)| {
+                if full < 1.0 { f32::MAX } else { (soft - 0.5).abs() }
+            };
+            if score(middle) < score(edge) { 0.5 } else { 0.0 }
+        }
+        Grid::Dots(_) => {
+            // Dots lit across: centered on a dot, or between two.
+            let (middle, edge) = (1.0 + 2.0 * (w / 2.0).floor(), 2.0 * (w / 2.0 + 0.5).floor());
+            if edge >= 1.0 && (edge - w).abs() < (middle - w).abs() {
+                0.0
+            } else {
+                0.5
+            }
+        }
+    };
+    let nf = n as f32;
+    move |v: f32| (((v + shift) * nf - off).round() + off) / nf - shift
+}
+
+/// The 7 segments, `a` to `g`; with `joined`, the side bars end flat in the
+/// middle and meet there. Every bar on `grid` alike (`on_grid`). Their
+/// centerlines fall on the middle of dots 0, 3 and 6 down and 0 and 4
+/// across, so in braille a dot to a pitch they come out as a dot-matrix
+/// 7-segment digit.
+fn seg7_polys(joined: bool, grid: Grid) -> Vec<Vec<Pt>> {
     let (t, g) = (SEG7_T, SEG_GAP);
-    let center = on_grid(t, snap);
+    let center = on_grid(t, grid);
     let (xl, xr) = (center(t / 2.0), center(GLYPH_W as f32 - t / 2.0));
     let (yt, ym, yb) = (center(t / 2.0), center(3.5), center(7.0 - t / 2.0));
-    let small = snap.filter(|&s| s <= JOINED_SEG7_S);
+    let small = match grid {
+        Grid::Pixels(s) if s <= JOINED_SEG7_S => Some(s),
+        _ => None,
+    };
     // Where the joined side bars meet: the lower one starts on a pixel edge,
     // the upper one ends `JOIN_SEAM` before it, so the seam dims one row
     // (a pixel shows the most any one shape covers of it, not their sum).
@@ -596,8 +621,8 @@ fn seg7_polys(joined: bool, snap: Option<usize>) -> Vec<Vec<Pt>> {
     ]
 }
 
-/// The shapes of `face`; `joined` and `snap` as `seg7_polys` takes them.
-fn shapes(face: Face, joined: bool, snap: Option<usize>) -> Vec<Shape> {
+/// The shapes of `face`; `joined` and `grid` as `seg7_polys` takes them.
+fn shapes(face: Face, joined: bool, grid: Grid) -> Vec<Shape> {
     let polys = |polys: Vec<Vec<Pt>>, mask: u16| {
         polys
             .into_iter()
@@ -622,8 +647,8 @@ fn shapes(face: Face, joined: bool, snap: Option<usize>) -> Vec<Shape> {
                 }
             })
             .collect(),
-        Face::Seg16(m) => polys(seg16_polys(snap), m),
-        Face::Seg7(m) => polys(seg7_polys(joined, snap), u16::from(m)),
+        Face::Seg16(m) => polys(seg16_polys(grid), m),
+        Face::Seg7(m) => polys(seg7_polys(joined, grid), u16::from(m)),
         Face::Colon => vec![dot(0.5, 2.5), dot(0.5, 4.5)],
         Face::Point => vec![dot(0.5, 6.5)],
     }
@@ -704,7 +729,7 @@ fn raster_half(face: Face, s: usize) -> Slot {
     let (w, h, sf) = ((wu + 1) * s, BOX_H * s, s as f32);
     let (mut lit, mut ghost) = (vec![0.0; w * h], vec![0.0; w * h]);
     let small = s <= JOINED_SEG7_S;
-    for shape in shapes(face, small, Some(s)) {
+    for shape in shapes(face, small, Grid::Pixels(s)) {
         let mut cover = |x: usize, y: usize, c: f32| {
             if x < w && y < h && c > 0.0 {
                 let p = y * w + x;
@@ -786,7 +811,7 @@ fn raster_half(face: Face, s: usize) -> Slot {
 /// In braille: a dot lit wherever a lit shape covers its center.
 fn raster_braille(face: Face, b: usize) -> Slot {
     let (w, h) = ((face.width() + 1) * b, BOX_H * b);
-    let shapes = shapes(face, true, None);
+    let shapes = shapes(face, true, Grid::Dots(b));
     let lit = (0..w * h)
         .map(|p| {
             let at = (((p % w) as f32 + 0.5) / b as f32, ((p / w) as f32 + 0.5) / b as f32);
@@ -1846,6 +1871,27 @@ mod tests {
                     let back: Vec<f32> = bar.iter().rev().copied().collect();
                     assert!(near(bar, &back), "{face:?} s {s}: {bar:?} lopsided");
                     assert!(near(bar, &hs[0]), "{face:?} s {s}: {bar:?} unlike {:?}", hs[0]);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn braille_bars_are_alike() {
+        // In braille, every bar a column (horizontal ones) and a row (the
+        // side bars) cross is as many dots thick as the others.
+        for (face, across) in [(Face::Seg7(SEG7[8]), 2.5), (Face::Seg16(0x4BFF), 1.4)] {
+            for b in 1..=3 {
+                let sl = raster_braille(face, b);
+                let x = (across * b as f32) as usize;
+                let y = (1.9 * b as f32) as usize;
+                let column: Vec<f32> = (0..sl.h).map(|y| sl.lit[y * sl.w + x]).collect();
+                let row = &sl.lit[y * sl.w..(y + 1) * sl.w];
+                let (hs, vs) = (runs(&column), runs(row));
+                assert_eq!(hs.len(), 3, "{face:?} b {b}: {column:?}");
+                assert!(vs.len() >= 2, "{face:?} b {b}: {row:?}");
+                for bar in hs.iter().chain(&vs) {
+                    assert_eq!(bar.len(), hs[0].len(), "{face:?} b {b}: {column:?} / {row:?}");
                 }
             }
         }
