@@ -149,6 +149,13 @@ const MIN_FINE_TUBE_W: usize = 5;
 const FINE_BOX_H: f32 = H + 0.15;
 /// Narrowest tube, in cells; below that the clock uses another font.
 const MIN_TUBE_W: usize = 7;
+/// Half-block tubes narrower than this have less glow and fainter unlit
+/// cathodes (`Style::sized`): a wire is a pixel or two there, and both
+/// blur into it.
+const FULL_LOOK_W: usize = 14;
+/// What's left of the glow and the unlit cathodes in the smallest such tubes.
+const SMALL_GLOW: f32 = 0.4;
+const SMALL_UNLIT: f32 = 0.0;
 
 impl Style {
     /// The narrowest tubes for the clock, and for a title.
@@ -166,6 +173,22 @@ impl Style {
             MIN_FINE_TUBE_W
         } else {
             MIN_TITLE_TUBE_W
+        }
+    }
+
+    /// This look for tubes `tube_w` cells wide: in small half-block tubes the
+    /// glow (and with it the lit rim) and the unlit cathodes fade towards the
+    /// smallest, where at full strength they washed over the few pixels a
+    /// wire has and the digits turned muddy.
+    fn sized(self, tube_w: usize) -> Style {
+        if self.per_cell(tube_w) != 1 || tube_w >= FULL_LOOK_W {
+            return self;
+        }
+        let k = tube_w.saturating_sub(MIN_TUBE_W) as f32 / (FULL_LOOK_W - MIN_TUBE_W) as f32;
+        Style {
+            glow: self.glow * (SMALL_GLOW + (1.0 - SMALL_GLOW) * k),
+            unlit: self.unlit * (SMALL_UNLIT + (1.0 - SMALL_UNLIT) * k),
+            ..self
         }
     }
 
@@ -1089,11 +1112,26 @@ impl Field {
             (px as f32 + 0.5 - w as f32 / 2.0) / self.s,
             (py as f32 + 0.5) / self.s - self.v0,
         );
+        // Like the wires: on a pixel's center and at least a pixel across, or
+        // small tubes show a dot under a pixel as a dim smudge over two.
+        // Across, only a dot under a pixel moves (half a pixel, in a slot an
+        // even number of pixels wide): a bigger one stays centered.
+        let on_px = |u: f32| ((u * self.s - 0.5).round() + 0.5) / self.s;
+        let y = |y: f32| on_px(y + self.v0) - self.v0;
+        let half_px = 0.5 / self.s;
+        let x = |r: f32| {
+            if r < half_px {
+                on_px(w as f32 / 2.0 / self.s) - w as f32 / 2.0 / self.s
+            } else {
+                0.0
+            }
+        };
         if sep == Separator::Dot {
-            return rounded_rect(p, (0.0, DOT_Y), (DOT_HALF, DOT_HALF), 0.0);
+            let half = DOT_HALF.max(half_px);
+            return rounded_rect(p, (x(DOT_HALF), y(DOT_Y)), (half, half), 0.0);
         }
         DOTS.iter()
-            .map(|&y| p.0.hypot(p.1 - y) - DOT_R)
+            .map(|&d| (p.0 - x(DOT_R)).hypot(p.1 - y(d)) - DOT_R.max(half_px))
             .fold(f32::INFINITY, f32::min)
     }
 }
@@ -1253,6 +1291,7 @@ pub fn title(text: &str, max_w: usize, style: Style) -> Option<Glyphs> {
 /// `lines` (which `supports`) in tubes `tube_w` cells wide, each from the
 /// left, a row apart.
 fn sized(lines: &[Line], tube_w: usize, style: Style) -> Glyphs {
+    let style = style.sized(tube_w);
     let rows = tube_rows(tube_w);
     let width = |slots: &[Slot]| slots.last().map_or(0, |s| s.x + s.w);
     let per_line: Vec<Vec<Slot>> = lines.iter().map(|(_, l)| slots(l, tube_w, style.separator)).collect();
@@ -3670,5 +3709,76 @@ mod tests {
             .expect("fits");
         new.follow(&old, 5.0, 1);
         assert_eq!(new.slots[1].prev, None);
+    }
+
+    #[test]
+    fn small_tubes_fade_in_their_glow() {
+        // Small half-block tubes get less glow and fainter unlit cathodes,
+        // fading in tube by tube to the full look; octant tubes keep theirs.
+        let style = Style::default();
+        let mut was = (0.0, 0.0);
+        for tube_w in MIN_TUBE_W..FULL_LOOK_W + 3 {
+            let s = style.sized(tube_w);
+            assert!(
+                s.glow >= was.0 && s.unlit >= was.1,
+                "tube {tube_w} fainter than the one before"
+            );
+            assert!(
+                s.glow - was.0 < style.glow / 5.0 || tube_w == MIN_TUBE_W,
+                "tube {tube_w} jumps"
+            );
+            if tube_w >= FULL_LOOK_W {
+                assert_eq!(s, style, "tube {tube_w}");
+            }
+            was = (s.glow, s.unlit);
+        }
+        assert!(style.sized(MIN_TUBE_W).glow < style.glow / 2.0);
+        let octants = Style { octants: true, ..style };
+        assert_eq!(octants.sized(MIN_FINE_TUBE_W), octants);
+    }
+
+    #[test]
+    fn small_tubes_keep_their_separators() {
+        // Small tubes get the faded look, and their separator's dots, under
+        // a pixel there, must still show (the colon's two and the single dot).
+        let themes = crate::theme::builtin();
+        let mut bad = Vec::new();
+        for separator in [Separator::Colon, Separator::Dot] {
+            let style = Style {
+                separator,
+                ..Style::default()
+            };
+            let mut seen = Vec::new();
+            for max_w in (40..118).step_by(2) {
+                let mut target = crate::scene::Target::empty();
+                target.update(glyphs("12:34", max_w, 30, style, false).expect("fits"), 0.0, usize::MAX);
+                let nx = target.nixie.as_ref().unwrap();
+                let tube_w = nx.slots[0].w;
+                if tube_w >= FULL_LOOK_W || seen.contains(&tube_w) {
+                    continue;
+                }
+                seen.push(tube_w);
+                assert_eq!(nx.style, style.sized(tube_w), "tube {tube_w}");
+                let sc = scene(&target, &themes);
+                let mut f = Frame::new(120, 36);
+                sc.draw_settled(&mut f);
+                let brightest = |colon: bool| {
+                    slot_cells(&sc, nx)
+                        .filter(|(slot, _)| (slot.lamp == Lamp::Colon) == colon)
+                        .flat_map(|(_, cells)| cells)
+                        .flat_map(|(_, (x, y))| halves(f.get(x, y)))
+                        .map(|c| lum(c.unwrap_or(sc.rest)))
+                        .fold(0.0, f32::max)
+                };
+                let (dots, digits, bg) = (brightest(true), brightest(false), lum(sc.rest));
+                if dots - bg <= (digits - bg) / 2.0 {
+                    bad.push(format!(
+                        "tube {tube_w}, {separator:?}: dots {dots}, digits {digits}, background {bg}"
+                    ));
+                }
+            }
+            assert_eq!(seen.len(), FULL_LOOK_W - MIN_TUBE_W, "{separator:?}: sizes {seen:?}");
+        }
+        assert!(bad.is_empty(), "{} dim:\n{}", bad.len(), bad.join("\n"));
     }
 }
