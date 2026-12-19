@@ -256,8 +256,15 @@ fn strokes(d: u8) -> Vec<Vec<Pt>> {
                 (0.132, 0.0),
                 (0.5 + 0.45 * 155_f32.to_radians().cos(), 0.8),
             ];
-            s.extend(arc((0.5, 1.17), (0.45, 0.43), 215.0, 515.0, 40));
-            vec![s]
+            s.extend(arc((0.5, 1.17), (0.45, 0.43), 215.0, 515.0, 60));
+            // Across 0.05..0.95 like the 3 and the 6: drawn from 0.09 it
+            // came out a column narrower and off center (`digits_are_centered`).
+            let left = s[2].0;
+            vec![
+                s.into_iter()
+                    .map(|(x, y)| (0.05 + (x - left) * 0.9 / (0.95 - left), y))
+                    .collect(),
+            ]
         }
         6 => six(),
         7 => vec![vec![(0.0, 0.0), (1.0, 0.0), (0.3, H)]],
@@ -3780,5 +3787,43 @@ mod tests {
             assert_eq!(seen.len(), FULL_LOOK_W - MIN_TUBE_W, "{separator:?}: sizes {seen:?}");
         }
         assert!(bad.is_empty(), "{} dim:\n{}", bad.len(), bad.join("\n"));
+    }
+
+    #[test]
+    fn digits_are_centered() {
+        // Each digit's hinted wire as centered as the 0's (so as many
+        // columns left of it as right); the 1, a pixel wide, may be half a
+        // pixel off in an even tube. Octants: as many pixel columns each side.
+        let mut bad = Vec::new();
+        for tube_w in MIN_TUBE_W..40 {
+            let f = Field::new(tube_w, tube_rows(tube_w), false, 1);
+            let middle = |k: u8| {
+                let xs = hint(&f.lines(Group::Digits, k), f.s, f.v0).concat();
+                let (l, r) = xs
+                    .iter()
+                    .fold((f32::MAX, f32::MIN), |(l, r), p| (l.min(p.0), r.max(p.0)));
+                l.midpoint(r) * f.s
+            };
+            for k in 1..10 {
+                let off = (middle(k) - middle(0)).abs();
+                if off > if k == 1 { 0.5 } else { 0.0 } + 1e-3 {
+                    bad.push(format!("tube {tube_w}: {k} is {off} pixels off"));
+                }
+            }
+        }
+        for tube_w in MIN_FINE_TUBE_W..SMALL_TUBE_W {
+            let f = Field::new(tube_w, tube_rows(tube_w), false, 2);
+            let c = f.cathodes(Group::Digits);
+            for k in 0..10 {
+                let cols: Vec<usize> = (0..f.w)
+                    .filter(|&x| (0..f.h).any(|y| c.fine[y * f.w + x] >> k & 1 == 1))
+                    .collect();
+                let (l, r) = (cols[0], f.w - 1 - cols[cols.len() - 1]);
+                if l.abs_diff(r) > usize::from(k == 1) {
+                    bad.push(format!("tube {tube_w} (octants): {k} has {l} columns left, {r} right"));
+                }
+            }
+        }
+        assert!(bad.is_empty(), "{} off center:\n{}", bad.len(), bad.join("\n"));
     }
 }
