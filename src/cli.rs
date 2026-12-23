@@ -244,7 +244,7 @@ pub struct Cli {
 
     /// Seconds between effect replays, like the screensaver cycling (0 = intro only;
     /// with --effect-align, rounded up to a multiple of it)
-    #[arg(long, default_value_t = 30.0, value_name = "SECS")]
+    #[arg(long, default_value_t = 30.0, value_name = "SECS", value_parser = parse_secs)]
     pub every: f64,
 
     /// Color theme, built in or defined in the config (see --list-themes)
@@ -417,7 +417,7 @@ pub struct Cli {
 
     /// Flash the background (nixie: the tubes) during the last SECS seconds (0 = off). Effect replays
     /// also stop in this window (the last 10s when 0) so the seconds stay readable
-    #[arg(long, default_value_t = 10.0, value_name = "SECS")]
+    #[arg(long, default_value_t = 10.0, value_name = "SECS", value_parser = parse_secs)]
     pub alert: f64,
 
     /// Where to show the status line (until/paused/time's up)
@@ -734,6 +734,14 @@ fn theme_candidates() -> Vec<clap_complete::CompletionCandidate> {
 /// a long sequence (`--bar-total`) can't overflow.
 const MAX_DURATION: Duration = Duration::from_secs(100 * 365 * 86_400);
 
+/// The seconds of --alert and --every: not negative, `nan` or `inf`.
+fn parse_secs(s: &str) -> Result<f64, String> {
+    s.parse()
+        .ok()
+        .filter(|n| (0.0..=MAX_DURATION.as_secs_f64()).contains(n))
+        .ok_or_else(|| "must be a number of seconds, 0 or more".to_string())
+}
+
 pub fn parse_duration(s: &str) -> Result<Duration, String> {
     let d = parse_span(s)?;
     if d > MAX_DURATION {
@@ -765,6 +773,8 @@ fn parse_span(s: &str) -> Result<Duration, String> {
         return secs_f64(n);
     }
     let mut total = 0.0;
+    // What a number without a unit counts in: the next smaller one (`1h30`).
+    let mut bare = 1.0;
     let mut chars = s.chars().peekable();
     let mut any = false;
     while chars.peek().is_some() {
@@ -772,18 +782,21 @@ fn parse_span(s: &str) -> Result<Duration, String> {
         let num: String = std::iter::from_fn(|| chars.next_if(|c| c.is_ascii_digit() || *c == '.')).collect();
         while chars.next_if(|c| c.is_whitespace()).is_some() {}
         let unit: String = std::iter::from_fn(|| chars.next_if(|c| c.is_alphabetic())).collect();
-        if num.is_empty() && unit.is_empty() {
-            break;
-        }
         let n: f64 = num.parse().map_err(|_| bad())?;
         let mult = match unit.to_ascii_lowercase().as_str() {
             "d" | "day" | "days" => 86400.0,
             "h" | "hr" | "hrs" | "hour" | "hours" => 3600.0,
             "m" | "min" | "mins" | "minute" | "minutes" => 60.0,
-            "s" | "sec" | "secs" | "second" | "seconds" | "" => 1.0,
+            "s" | "sec" | "secs" | "second" | "seconds" => 1.0,
+            "" => bare,
             _ => return Err(bad()),
         };
         total += n * mult;
+        bare = match mult {
+            86400.0 => 3600.0,
+            3600.0 => 60.0,
+            _ => 1.0,
+        };
         any = true;
     }
     if !any {
@@ -919,10 +932,16 @@ mod tests {
         assert_eq!(d("1h30m"), 5400);
         assert_eq!(d("1h 5m 10s"), 3910);
         assert_eq!(d("2 minutes"), 120);
+        assert_eq!(d("1h30"), 5400);
+        assert_eq!(d("5m30"), 330);
+        assert_eq!(d("1d 12"), 129_600);
         assert_eq!(d("10:00"), 600);
         assert_eq!(d("1:30:00"), 5400);
         assert!(parse_duration("soon").is_err());
         assert!(parse_duration("5x").is_err());
+        for s in ["", "1h,30m", "10m+5m", "5m/2", "5m-"] {
+            assert!(parse_duration(s).is_err(), "{s:?} should be rejected");
+        }
     }
 
     #[test]
@@ -939,6 +958,17 @@ mod tests {
             "40000d",
         ] {
             assert!(parse_duration(s).is_err(), "{s} should be rejected");
+        }
+    }
+
+    #[test]
+    fn seconds_options_take_only_real_numbers() {
+        for opt in ["--alert", "--every"] {
+            let ok = |v: &str| Cli::try_parse_from(["t-", "5m", &format!("{opt}={v}")]).is_ok();
+            assert!(ok("0") && ok("7.5"));
+            for v in ["nan", "inf", "1e300", "-5"] {
+                assert!(!ok(v), "{opt}={v} should be rejected");
+            }
         }
     }
 

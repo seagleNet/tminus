@@ -177,6 +177,7 @@ fn parse_cli() -> Result<(Cli, Config), ExitCode> {
         // Still no DURATION (nor a clock): the command line's error, not the config's.
         (Ok(cli), Some(e)) if !cli.clock => bail(e),
         (Ok(cli), _) => cli,
+        (Err(e), Some(first)) if e.kind() == clap::error::ErrorKind::MissingRequiredArgument => bail(first),
         (Err(e), _) => return Err(in_config(&e.to_string().trim_start_matches("error: ").trim_end())),
     };
     Ok((cli, config))

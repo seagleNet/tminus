@@ -24,6 +24,7 @@ const NOT_CONFIGURABLE: &[&str] = &[
     "until",
     "check",
     "demo",
+    "debug-report",
     "config",
     "no-config",
     "list-effects",
@@ -249,7 +250,8 @@ mod tests {
     fn rejects_bad_config() {
         assert!(args("colour = \"red\"").unwrap_err().contains("unknown key `colour`"));
         assert!(args("until = \"17:00\"").unwrap_err().contains("unknown key"));
-        // It would make every start only check, or only demo.
+        // It would make every start only check, demo or write a report.
+        assert!(args("debug_report = true").unwrap_err().contains("unknown key"));
         assert!(args("check = true").unwrap_err().contains("unknown key"));
         assert!(args("demo = true").unwrap_err().contains("unknown key"));
         assert!(args("bar = \"yes\"").unwrap_err().contains("on/off"));
