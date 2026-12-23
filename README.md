@@ -182,7 +182,8 @@ is drawn in braille, a braille dot for each display dot.
 
 Every character a terminal can type has a dot-matrix glyph, so `--done-text`
 and titles work in any style (a large title is a line of small dot-matrix text
-under the display). A long `--done-text` wraps onto several lines (at spaces,
+under the display, in the same pixels as the digits; one that doesn't fit that way is
+plain text). A long `--done-text` wraps onto several lines (at spaces,
 or after `-` and `/`) when that gives bigger characters, left-aligned, the
 shorter lines filled out with unlit positions like a real multi-line display. All effects play over the display.
 

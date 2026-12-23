@@ -769,6 +769,10 @@ fn raster_half(face: Face, s: usize) -> Slot {
             }
         }
     }
+    // At a pixel a dot (titles) the unlit dots touch: a box, not dots.
+    if s < MIN_S {
+        ghost.fill(0.0);
+    }
     // The grid electrode covers the character, half a pitch in from its box.
     let mut mesh = vec![0.0; w * h];
     if let Some(pitch) = mesh_pitch(s) {
@@ -882,6 +886,14 @@ pub struct Layout {
     area: Rc<Area>,
     /// The indicators' row, and each one's column.
     icons: Option<(usize, [usize; 6], bool)>,
+}
+
+impl Layout {
+    /// True if both are half blocks or both braille: side by side, pixels of
+    /// two sizes look wrong.
+    pub fn same_pixels(&self, other: &Layout) -> bool {
+        matches!(self.mode, Mode::Half(_)) == matches!(other.mode, Mode::Half(_))
+    }
 }
 
 /// The sizes of a layout (`build` without the drawing).
@@ -1210,12 +1222,14 @@ fn wrappings(text: &str, look: Look) -> Vec<Vec<Row>> {
         .collect()
 }
 
-/// A large title: a line of small dot-matrix characters in braille (a
-/// receiver's text line; no indicators), twice the size where that takes at
-/// most a third of `max_w`, or `None` if it doesn't fit.
-pub fn title(text: &str, max_w: usize, style: Style) -> Option<Glyphs> {
+/// A large title: a line of small dot-matrix characters (a receiver's text
+/// line; no indicators), in half blocks and in braille, as far as they fit
+/// `max_w`. The one to show has the clock's pixels (`Layout::same_pixels`).
+/// Half blocks take a pixel a dot; braille a dot, or two where that takes at
+/// most a third of `max_w`.
+pub fn titles(text: &str, max_w: usize, style: Style) -> Vec<Glyphs> {
     if !supports(text) {
-        return None;
+        return vec![];
     }
     let style = Style {
         icons: false,
@@ -1223,9 +1237,13 @@ pub fn title(text: &str, max_w: usize, style: Style) -> Option<Glyphs> {
         ..style
     };
     let rows = [(0, text.chars().map(|c| Face::of(c, style.look)).collect())];
-    let width = |b| geometry(&rows, Mode::Braille(b), style).w;
-    let b = if width(2) <= max_w / 3 { 2 } else { 1 };
-    (width(b) <= max_w).then(|| build(&rows, Mode::Braille(b), style))
+    let width = |mode| geometry(&rows, mode, style).w;
+    let b = if width(Mode::Braille(2)) <= max_w / 3 { 2 } else { 1 };
+    [Mode::Half(1), Mode::Braille(b)]
+        .into_iter()
+        .filter(|&mode| width(mode) <= max_w)
+        .map(|mode| build(&rows, mode, style))
+        .collect()
 }
 
 /// Run `play` (an effect) over the display drawn unlit: it plays the lit
@@ -2055,6 +2073,15 @@ mod tests {
                 "{look:?}: {with} off rest with the bloom pass, {without} without"
             );
         }
+    }
+
+    #[test]
+    fn a_titles_unlit_dots_make_no_boxes() {
+        let titles = titles("a b", 60, style(Look::Matrix));
+        let l = titles[0].vfd.as_ref().expect("vfd");
+        assert_eq!(l.mode, Mode::Half(1));
+        assert!(l.area.lit.iter().any(|&v| v > 0.0));
+        assert!(l.area.ghost.iter().all(|&v| v == 0.0));
     }
 
     #[test]

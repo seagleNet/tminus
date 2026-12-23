@@ -954,29 +954,42 @@ impl<'a> App<'a> {
                 1
             }
         };
-        // A large title that leaves no row for the clock goes small.
         let rows = sh - self.footer_height() - edges;
-        let title = key.1.as_deref().map(|t| {
-            let g = self.title_glyphs(t);
-            if g.h > 1 && (g.h + gap_under(&g)) as i32 >= rows {
-                font::plain(t)
-            } else {
-                g
-            }
+        let face = |title: Option<&font::Glyphs>| {
+            let title_h = title.map_or(0, |g| (g.h + gap_under(g)) as i32);
+            font::render(
+                text,
+                cli.font,
+                (sw - 2).max(1) as usize,
+                (rows - title_h - 2).max(1) as usize,
+                cli.scale.map(usize::from),
+                self.nixie_style(),
+                self.vfd_style(),
+                // A done-text may wrap; the clock never does.
+                self.completed() && cli.done_text.is_some(),
+            )
+        };
+        // The best title that leaves a row for the clock and, on a VFD, has
+        // the clock's pixels (whose size depends on the room the title leaves).
+        let large = key.1.as_deref().and_then(|t| {
+            self.large_titles(t).into_iter().find_map(|g| {
+                if (g.h + gap_under(&g)) as i32 >= rows {
+                    return None;
+                }
+                let clock = face(Some(&g));
+                let alike = match (&clock.vfd, &g.vfd) {
+                    (_, None) => true,
+                    (Some(c), Some(t)) => c.same_pixels(t),
+                    (None, Some(_)) => false,
+                };
+                alike.then_some((clock, Some(g)))
+            })
+        });
+        let (glyphs, title) = large.unwrap_or_else(|| {
+            let title = key.1.as_deref().map(font::plain);
+            (face(title.as_ref()), title)
         });
         let gap = title.as_ref().map_or(1, gap_under);
-        let title_h = title.as_ref().map_or(0, |g| (g.h + gap) as i32);
-        let glyphs = font::render(
-            text,
-            cli.font,
-            (sw - 2).max(1) as usize,
-            (sh - self.footer_height() - edges - title_h - 2).max(1) as usize,
-            cli.scale.map(usize::from),
-            self.nixie_style(),
-            self.vfd_style(),
-            // A done-text may wrap; the clock never does.
-            self.completed() && cli.done_text.is_some(),
-        );
         self.face_rows = glyphs.h;
         // A clock that fell back from tubes gets the usual gap, or it may not fit.
         let gap = if glyphs.nixie.is_some() { gap } else { 1 };
@@ -1882,30 +1895,25 @@ impl<'a> App<'a> {
         }
     }
 
-    /// The title when large in nixie tubes (with that font, if they fit),
-    /// else in the 3-row block font (if it has only characters the font
-    /// knows and fits); otherwise as a line of text.
-    fn title_glyphs(&self, title: &str) -> font::Glyphs {
+    /// The ways to show the title large, best first: in nixie tubes or on
+    /// the VFD (with that font), else in the 3-row block font. None with small
+    /// titles, or if it doesn't fit: then it's a line of text.
+    fn large_titles(&self, title: &str) -> Vec<font::Glyphs> {
+        if !self.title_large {
+            return vec![];
+        }
         let max_w = (self.frame.w - 4).max(0) as usize;
         // Large titles drop accents (`café` → `cafe`); the small one keeps them.
         let big = font::fold(title);
-        if self.title_large
-            && self.cli.font == font::FontKind::Nixie
-            && let Some(g) = nixie::title(&big, max_w, self.nixie_style())
-        {
-            return g;
+        let own = match self.cli.font {
+            font::FontKind::Nixie => nixie::title(&big, max_w, self.nixie_style()).into_iter().collect(),
+            font::FontKind::Vfd => crate::vfd::titles(&big, max_w, self.vfd_style()),
+            _ => vec![],
+        };
+        if own.is_empty() && font::block_supports(&big) && font::block_width(&big, 1) <= max_w {
+            return vec![font::block(&big, 1)];
         }
-        if self.title_large
-            && self.cli.font == font::FontKind::Vfd
-            && let Some(g) = crate::vfd::title(&big, max_w, self.vfd_style())
-        {
-            return g;
-        }
-        if self.title_large && font::block_supports(&big) && font::block_width(&big, 1) as i32 <= self.frame.w - 4 {
-            font::block(&big, 1)
-        } else {
-            font::plain(title)
-        }
+        own
     }
 }
 
