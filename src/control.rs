@@ -12,12 +12,16 @@
 use std::{
     ffi::{OsStr, OsString},
     fmt::Write as _,
+    fs::File,
     io::{self, BufRead, BufReader, IsTerminal, Write},
-    os::unix::{
-        ffi::{OsStrExt, OsStringExt},
-        fs::PermissionsExt,
-        net::{UnixListener, UnixStream},
-        process::CommandExt,
+    os::{
+        fd::AsRawFd,
+        unix::{
+            ffi::{OsStrExt, OsStringExt},
+            fs::PermissionsExt,
+            net::{SocketAddr, UnixListener, UnixStream},
+            process::CommandExt,
+        },
     },
     path::{Path, PathBuf},
     time::{Duration, Instant},
@@ -208,13 +212,36 @@ pub struct Server {
     last_sent: String,
 }
 
+/// The socket directory, made if missing: ours, and private.
+fn make_socket_dir() -> io::Result<PathBuf> {
+    let dir = socket_dir();
+    std::fs::create_dir_all(&dir)?;
+    // Before the chmod, which would follow a symlink.
+    check_owner(&dir)?;
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700))?;
+    Ok(dir)
+}
+
+/// Wait for and hold the lock on timer names, until the file is dropped.
+pub fn lock_names() -> io::Result<File> {
+    let file = File::create(make_socket_dir()?.join("names.lock"))?;
+    // SAFETY: `file` is an open descriptor.
+    if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX) } == 0 {
+        Ok(file)
+    } else {
+        Err(io::Error::last_os_error())
+    }
+}
+
+/// Whether a socket for `name` fits the system's limit on socket paths,
+/// whatever the PID (4194304 is Linux's largest).
+pub fn name_fits(name: &str) -> bool {
+    SocketAddr::from_pathname(socket_dir().join(format!("{}.4194304.sock", sanitize(name)))).is_ok()
+}
+
 impl Server {
     pub fn start(name: &str) -> io::Result<Server> {
-        let dir = socket_dir();
-        std::fs::create_dir_all(&dir)?;
-        // Before the chmod, which would follow a symlink.
-        check_owner(&dir)?;
-        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700))?;
+        let dir = make_socket_dir()?;
         let path = dir.join(format!("{}.{}.sock", sanitize(name), std::process::id()));
         let _ = std::fs::remove_file(&path);
         let listener = UnixListener::bind(&path)?;
@@ -369,10 +396,12 @@ pub fn status(name: Option<&str>, follow: bool) -> io::Result<()> {
     };
     loop {
         let mut newer = false;
-        if let Some((mut s, path)) = connect_path(name) {
-            writeln!(s, "follow")?;
-            // Wake up every second even without news, to look for a newer timer.
-            s.set_read_timeout(Some(Duration::from_secs(1)))?;
+        // A timer may quit right after we connect: look again, don't end.
+        // Wake up every second even without news, to look for a newer timer.
+        if let Some((mut s, path)) = connect_path(name)
+            && writeln!(s, "follow").is_ok()
+            && s.set_read_timeout(Some(Duration::from_secs(1))).is_ok()
+        {
             let mut reader = BufReader::new(s);
             let mut buf = Vec::new();
             let mut checked = std::time::Instant::now();
@@ -625,10 +654,14 @@ pub fn ctl(name: Option<&str>, command: &crate::cli::CtlCommand) -> Result<(), S
 /// non-UTF-8 bytes survive), all tab-separated. `args` are this process's
 /// arguments (without the program name). `--headless` is left out: the point
 /// is to get a window. So are `--view` and `--resume-state` from an earlier
-/// attach: the new process gets fresh ones, which these would override.
+/// attach: the new process gets fresh ones, which these would override. A
+/// fresh `--cwd` goes first, as the arguments may hold relative paths.
 pub fn handover_reply(state: &str, args: impl IntoIterator<Item = OsString>) -> String {
-    const WITH_VALUE: [&str; 2] = ["--view", "--resume-state"];
+    const WITH_VALUE: [&str; 3] = ["--view", "--resume-state", "--cwd"];
     let mut out = state.to_string();
+    if let Ok(dir) = std::env::current_dir() {
+        let _ = write!(out, "\t{}\t{}", to_hex(OsStr::new("--cwd")), to_hex(dir.as_os_str()));
+    }
     let mut options = true;
     let mut args = args.into_iter();
     while let Some(arg) = args.next() {
@@ -709,6 +742,8 @@ fn attach(name: Option<&str>, take: bool) -> Result<(), String> {
     if !io::stdout().is_terminal() {
         return Err("`attach` shows the timer in this terminal; run it in one".into());
     }
+    // The window reads keys from here; find out before a timer hands over.
+    File::open("/dev/tty").map_err(|e| format!("`attach` needs a terminal to read keys from (/dev/tty: {e})"))?;
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
     // The timer's command line, carrying on as `role`. Our arguments go ahead
     // of the old ones, so a `--` among them can't swallow these.
@@ -802,6 +837,8 @@ mod tests {
             "--resume-state",
             "1 2",
             "--resume-state=3 4",
+            "--cwd",
+            "/old",
             "-n",
             "tea",
             "--",
@@ -810,7 +847,9 @@ mod tests {
         let reply = handover_reply("S", args.iter().map(OsString::from));
         let (_, back) = parse_handover(&reply).unwrap();
         // After `--` nothing is an option any more.
-        assert_eq!(back, ["-n", "tea", "--", "--view"].map(OsString::from));
+        let cwd = std::env::current_dir().unwrap().into_os_string();
+        assert_eq!(back[..2], ["--cwd".into(), cwd]);
+        assert_eq!(back[2..], ["-n", "tea", "--", "--view"].map(OsString::from));
     }
 
     #[test]

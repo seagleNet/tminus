@@ -561,10 +561,21 @@ pub fn write_report(report: &Report, crash: Option<&str>) -> std::io::Result<Pat
     }
     let _ = writeln!(r, "\n## Command line\n");
     if let Some((argv, config)) = INVOCATION.get() {
-        let join = |a: &[OsString]| {
-            a.iter()
-                .map(|a| format!("{:?}", a.to_string_lossy()))
-                .collect::<Vec<_>>()
+        // Without the --exec command: it may hold a password or token.
+        let join = |args: &[OsString]| {
+            let mut is_command = false;
+            args.iter()
+                .map(|a| {
+                    let a = a.to_string_lossy();
+                    if std::mem::replace(&mut is_command, a == "--exec") {
+                        "(set)".into()
+                    } else if a.starts_with("--exec=") {
+                        "--exec=(set)".into()
+                    } else {
+                        format!("{a:?}")
+                    }
+                })
+                .collect::<Vec<String>>()
                 .join(" ")
         };
         let _ = writeln!(r, "args          {}", join(argv));
@@ -597,8 +608,10 @@ pub fn write_report(report: &Report, crash: Option<&str>) -> std::io::Result<Pat
     create_unique(&dir, &format!("{kind}-{stamp}"), &r)
 }
 
-/// Write `text` to a new file `<name>.txt` in `dir` and return its path.
+/// Write `text` to a new file `<name>.txt` in `dir`, readable by this user
+/// only, and return its path.
 fn create_unique(dir: &std::path::Path, name: &str, text: &str) -> std::io::Result<PathBuf> {
+    use std::os::unix::fs::OpenOptionsExt;
     // Two in the same second get `-2`, `-3`, ... `create_new` never opens
     // what's there already (nor follows a symlink planted in /tmp).
     for n in 1..1000 {
@@ -606,7 +619,12 @@ fn create_unique(dir: &std::path::Path, name: &str, text: &str) -> std::io::Resu
             1 => dir.join(format!("{name}.txt")),
             n => dir.join(format!("{name}-{n}.txt")),
         };
-        match std::fs::OpenOptions::new().write(true).create_new(true).open(&path) {
+        match std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&path)
+        {
             Ok(mut f) => {
                 std::io::Write::write_all(&mut f, text.as_bytes())?;
                 return Ok(path);
