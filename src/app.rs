@@ -2110,6 +2110,62 @@ mod tests {
     }
 
     #[test]
+    fn a_vfd_title_has_the_displays_pixels() {
+        let themes = crate::theme::builtin();
+        let lay = |args: &[&str], (w, h): (u16, u16)| {
+            let cli = Cli::try_parse_from([&["t-", "25m", "--font", "vfd"], args].concat()).unwrap();
+            let dur = Duration::from_secs(25 * 60);
+            let plan = vec![Step {
+                dur,
+                label: None,
+                theme: None,
+            }];
+            let none = || vec![effects::Kind::Off];
+            let pools = Pools {
+                intro: none(),
+                replay: none(),
+                zero: none(),
+            };
+            let mut app = App::new(&cli, pools, &themes, 0, plan, Timer::new(dur));
+            app.resize(w, h);
+            app.layout(0.0);
+            app.target
+        };
+        // Whether the characters are braille (else blocks), if there are any.
+        let braille = |cells: &[char]| {
+            let ch = cells.iter().find(|&&c| c != ' ')?;
+            Some(('\u{2800}'..='\u{28ff}').contains(ch))
+        };
+        let (mut blocks, mut dots) = (0, 0);
+        for look in ["matrix", "segment"] {
+            for title in ["focus", "deep work", "a rather long title for this"] {
+                for size in [(24, 10), (40, 12), (64, 20), (80, 24), (101, 30), (120, 40), (250, 70)] {
+                    let at = format!("{look} {title:?} at {size:?}");
+                    let bare = lay(&["--vfd-style", look], size);
+                    let t = lay(&["--vfd-style", look, "-t", title], size);
+                    let (clock, under) = t.chars.split_at(t.title_row * t.w);
+                    if t.vfd_title.is_some() {
+                        assert_eq!(braille(clock), braille(under), "{at}");
+                        *(if braille(under) == Some(true) {
+                            &mut dots
+                        } else {
+                            &mut blocks
+                        }) += 1;
+                    }
+                    if size == (250, 70) {
+                        assert!(t.vfd_title.is_some(), "{at}: room for a large title");
+                    }
+                    // Only a room too low for both costs the digits their half blocks.
+                    if size.1 >= 24 {
+                        assert_eq!(braille(clock), braille(&bare.chars), "{at}");
+                    }
+                }
+            }
+        }
+        assert!(blocks > 0 && dots > 0, "{blocks} in half blocks, {dots} in braille");
+    }
+
+    #[test]
     fn a_tiny_terminal_still_shows_the_clock_beside_the_title() {
         let themes = crate::theme::builtin();
         // `focus` is too long for the block font: a plain title (with nixie, a
