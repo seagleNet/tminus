@@ -103,9 +103,11 @@ fn segment(token: &str) -> Result<Segment, String> {
         Some((rest, theme)) if !theme.is_empty() => (rest, Some(theme.to_string())),
         _ => (token, None),
     };
+    // A real duration, only too long: say so, not "can't understand".
+    // (The end of the message, as it quotes the token before that.)
+    let too_long = |e: &String| e.ends_with("is too long (at most 100 years)");
     match parse_duration(rest) {
-        // A real duration, only too long: say so, not "can't understand".
-        Err(e) if e.contains("too long") => return Err(e),
+        Err(e) if too_long(&e) => return Err(e),
         Err(_) => {}
         Ok(dur) => {
             return Ok(Segment {
@@ -116,13 +118,17 @@ fn segment(token: &str) -> Result<Segment, String> {
         }
     }
     for (i, _) in rest.match_indices(':').rev() {
-        if let Ok(dur) = parse_duration(&rest[..i]) {
-            let label = rest[i + 1..].trim();
-            return Ok(Segment {
-                dur,
-                label: (!label.is_empty()).then(|| label.to_string()),
-                theme,
-            });
+        match parse_duration(&rest[..i]) {
+            Err(e) if too_long(&e) => return Err(e),
+            Err(_) => {}
+            Ok(dur) => {
+                let label = rest[i + 1..].trim();
+                return Ok(Segment {
+                    dur,
+                    label: (!label.is_empty()).then(|| label.to_string()),
+                    theme,
+                });
+            }
         }
     }
     Err(format!(
@@ -189,6 +195,10 @@ mod tests {
             (s[4].label.as_deref(), s[4].theme.as_deref()),
             (None, Some("everforest"))
         );
+        assert_eq!(p(&["25m:too long"]).unwrap()[0].label.as_deref(), Some("too long"));
+        for long in ["40000d", "40000d:work"] {
+            assert!(p(&[long]).unwrap_err().contains("at most 100 years"), "{long}");
+        }
         // `90:2` is a valid mm:ss duration, not 90s labelled "2".
         assert_eq!(s[5].dur, Duration::from_secs(90 * 60 + 2));
     }

@@ -10,7 +10,7 @@ use std::time::{Duration, SystemTime};
 
 use jiff::ZonedDateTime;
 use jiff::civil::{Date, DateTime, Time, Weekday};
-use jiff::tz::{AmbiguousOffset, TimeZone};
+use jiff::tz::AmbiguousOffset;
 
 /// A point on a monotonic clock that includes time spent suspended.
 #[derive(Clone, Copy, Debug)]
@@ -106,8 +106,20 @@ impl Timer {
                 accumulated,
                 running_since,
             } => *accumulated + running_since.map_or(Duration::ZERO, BootInstant::elapsed),
-            // If the clock is stepped back before `started`, treat it as just started.
+            // Before `started` only until `follow_step_back` has seen the clock.
             Mode::Wall { started } => SystemTime::now().duration_since(*started).unwrap_or_default(),
+        }
+    }
+
+    /// If the wall clock was set back to before `started`, count from now
+    /// instead, with that much more to go: the target stays the same.
+    pub fn follow_step_back(&mut self) {
+        if let Mode::Wall { started } = &mut self.mode {
+            let now = SystemTime::now();
+            if let Ok(back) = started.duration_since(now) {
+                self.total += back;
+                *started = now;
+            }
         }
     }
 
@@ -223,24 +235,23 @@ pub fn resolve_until(now: &ZonedDateTime, s: &str) -> Result<ZonedDateTime, Stri
         [day, time] => (*day, parse_time(time).ok_or_else(bad)?),
         _ => return Err(bad()),
     };
-    let tz = now.time_zone();
     let today = now.date();
     let at = if let Some(date) = parse_date(day) {
-        local_at(tz, date.to_datetime(time)).ok_or_else(bad)?
+        local_at(now, date.to_datetime(time)).ok_or_else(bad)?
     } else if day == "today" || day == "tomorrow" {
         let date = if day == "today" {
             today
         } else {
             today.tomorrow().map_err(|_| bad())?
         };
-        local_at(tz, date.to_datetime(time)).ok_or_else(bad)?
+        local_at(now, date.to_datetime(time)).ok_or_else(bad)?
     } else {
         // A weekday: its next occurrence (today, if that time is still ahead).
         let wd = parse_weekday(day).ok_or_else(bad)?;
         (0..=7)
             .filter_map(|n| today.checked_add(jiff::Span::new().days(n)).ok())
             .filter(|d| d.weekday() == wd)
-            .filter_map(|d| local_at(tz, d.to_datetime(time)))
+            .filter_map(|d| local_at(now, d.to_datetime(time)))
             .find(|at| at > now)
             .ok_or_else(bad)?
     };
@@ -266,16 +277,17 @@ fn parse_weekday(s: &str) -> Option<Weekday> {
     parse("%A", s).or_else(|_| parse("%a", s)).ok()?.weekday()
 }
 
-/// The instant a clock in `tz` shows `local`. DST edge cases: a time that
-/// occurs twice (clocks go back) resolves to the first one; a time that's
-/// skipped (clocks go forward) to the first valid minute after the gap.
-fn local_at(tz: &TimeZone, local: DateTime) -> Option<ZonedDateTime> {
+/// The instant a clock in `now`'s zone shows `local`. DST edge cases: a time
+/// that occurs twice (clocks go back) resolves to the first one still ahead;
+/// a time that's skipped (clocks go forward) to the first valid minute after the gap.
+fn local_at(now: &ZonedDateTime, local: DateTime) -> Option<ZonedDateTime> {
     let mut local = local;
     // Gaps are at most a few hours.
     for _ in 0..24 * 60 {
-        let at = tz.to_ambiguous_zoned_datetime(local);
+        let at = now.time_zone().to_ambiguous_zoned_datetime(local);
         if !matches!(at.offset(), AmbiguousOffset::Gap { .. }) {
-            return at.earlier().ok();
+            let first = at.clone().earlier().ok()?;
+            return if first > *now { Some(first) } else { at.later().ok() };
         }
         local = local.checked_add(jiff::Span::new().minutes(1)).ok()?;
     }
@@ -287,13 +299,14 @@ pub fn next_occurrence(now: &ZonedDateTime, t: Time) -> Option<ZonedDateTime> {
     let today = now.date();
     [today, today.tomorrow().ok()?, today.tomorrow().ok()?.tomorrow().ok()?]
         .into_iter()
-        .filter_map(|day| local_at(now.time_zone(), day.to_datetime(t)))
+        .filter_map(|day| local_at(now, day.to_datetime(t)))
         .find(|at| at > now)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use jiff::tz::TimeZone;
 
     /// Europe/Berlin's rule, as a POSIX TZ string so the tests don't depend
     /// on the system's time zone database.
@@ -339,6 +352,22 @@ mod tests {
     }
 
     #[test]
+    fn a_repeated_time_can_still_be_ahead() {
+        // 2026-10-25 in Berlin, the first 02:45 and the second 02:15:
+        // the second 02:30 is next.
+        let at = |h, m| {
+            let tz = TimeZone::posix("CET-1CEST,M3.5.0,M10.5.0/3").unwrap();
+            tz.to_ambiguous_zoned_datetime(jiff::civil::date(2026, 10, 25).at(h, m, 0, 0))
+        };
+        let want = at(2, 30).later().unwrap();
+        for now in [at(2, 45).earlier().unwrap(), at(2, 15).later().unwrap()] {
+            for s in ["02:30", "today 02:30", "sun 02:30", "2026-10-25 02:30"] {
+                assert_eq!(resolve_until(&now, s).as_ref(), Ok(&want), "{s} at {now}");
+            }
+        }
+    }
+
+    #[test]
     fn dates_weekdays_and_relative_days() {
         // Friday 2026-06-05, 12:00.
         let now = berlin(2026, 6, 5, 12, 0);
@@ -381,6 +410,21 @@ mod tests {
             ..t.snapshot()
         });
         assert!(r.synced() && r.elapsed() >= Duration::from_secs(700));
+    }
+
+    #[test]
+    fn a_clock_set_back_before_the_start_keeps_the_target() {
+        // Started at what is now an hour from now, with 30m to go: 90m.
+        let mut t = Timer {
+            total: Duration::from_secs(1800),
+            mode: Mode::Wall {
+                started: SystemTime::now() + Duration::from_secs(3600),
+            },
+        };
+        t.follow_step_back();
+        t.toggle();
+        let left = t.total.saturating_sub(t.elapsed()).as_secs_f32();
+        assert!((5399.0..=5400.0).contains(&left), "{left}");
     }
 
     #[test]

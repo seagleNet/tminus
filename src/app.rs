@@ -323,6 +323,7 @@ impl<'a> App<'a> {
 
     /// Read the clock; everything in a frame works from this one sample.
     fn sample(&mut self) {
+        self.timer.follow_step_back();
         self.elapsed = self.timer.elapsed();
         self.left = self.timer.total.saturating_sub(self.elapsed);
         self.wall = jiff::ZonedDateTime::now();
@@ -394,16 +395,27 @@ impl<'a> App<'a> {
 
     fn restart(&mut self, now: f64) {
         self.reschedule(now);
-        self.timer = Timer::new(self.timer.total);
+        self.timer = Timer::new(self.plan[self.seg].dur);
         self.finished_at = None;
         self.next_moment = Moment::Intro;
         self.sample();
     }
 
-    fn add(&mut self, d: Duration) {
+    fn add(&mut self, d: Duration, now: f64) {
+        // After zero, count from now: the overtime may be longer than `d`.
+        if self.finished_at.take().is_some() {
+            self.timer.total = self.timer.elapsed();
+        }
         self.timer.total += d;
-        self.finished_at = None;
+        self.time_added(now);
         self.sample();
+    }
+
+    /// --effect-align plans by the time left: plan again when that went up.
+    fn time_added(&mut self, now: f64) {
+        if self.cli.effect_align.is_some() && (self.cli.every > 0.0 || self.pending.is_some()) {
+            self.reschedule(now);
+        }
     }
 
     fn sub(&mut self, d: Duration) {
@@ -528,8 +540,15 @@ impl<'a> App<'a> {
             }
             "resume" => self.set_paused(false),
             "toggle" => self.set_paused(!self.timer.paused()),
-            "add" => self.add(dur()?),
-            "sub" => self.sub(dur()?),
+            "add" => self.add(dur()?, now),
+            "sub" => {
+                let d = dur()?;
+                // It would only add to the overtime.
+                if self.finished_at.is_some() {
+                    return Err("the time is already up".to_string());
+                }
+                self.sub(d);
+            }
             "restart" => self.restart(now),
             "next" => {
                 if !self.next(now) {
@@ -582,12 +601,10 @@ impl<'a> App<'a> {
         if self.pending.is_some() || self.next_mark.is_some() || self.next_effect_at - now < max.as_secs_f64() {
             return short;
         }
-        // The countdown changes as `left` crosses a whole second, the overtime as `elapsed` does.
+        // The countdown changes as `left` crosses a whole second.
         let to_left = Duration::from_nanos(u64::from(self.left.subsec_nanos()));
-        let to_over = Duration::from_nanos(1_000_000_000 - u64::from(self.elapsed.subsec_nanos()));
-        let next = if self.finished_at.is_some() { to_over } else { to_left };
         // A little past the change, so the frame doesn't land just before it.
-        (next + Duration::from_millis(2)).min(max)
+        (to_left + Duration::from_millis(2)).min(max)
     }
 
     fn hour_width(&self) -> usize {
@@ -724,26 +741,33 @@ impl<'a> App<'a> {
 
     /// Where this timer stands, for `t- ctl attach` to carry on in another
     /// process: segment, total, elapsed and boot-clock nanoseconds, paused,
-    /// synced (see `resume`).
+    /// synced, and the segment's planned nanoseconds (see `resume`).
     pub fn handover_state(&self) -> String {
         let s = self.timer.snapshot();
         format!(
-            "{} {} {} {} {} {}",
+            "{} {} {} {} {} {} {}",
             self.seg,
             s.total.as_nanos(),
             s.elapsed.as_nanos(),
             s.at.as_nanos(),
             u8::from(s.paused),
-            u8::from(s.synced)
+            u8::from(s.synced),
+            self.plan[self.seg].dur.as_nanos()
         )
     }
 
-    /// Read a `handover_state` line: the segment and the timer's snapshot.
-    fn parse_state(&self, state: &str) -> Result<(usize, Snapshot), String> {
+    /// Read a `handover_state` line: the segment, the timer's snapshot and the
+    /// segment's planned length (the total, from a timer too old to send it).
+    fn parse_state(&self, state: &str) -> Result<(usize, Snapshot, Duration), String> {
         let bad = || format!("bad handover state {state:?}");
         let f: Vec<&str> = state.split(' ').collect();
-        let [seg, total, elapsed, at, paused, synced] = f[..] else {
+        let [seg, total, elapsed, at, paused, synced, ref planned @ ..] = f[..] else {
             return Err(bad());
+        };
+        let planned = match planned {
+            [] => total,
+            [planned] => planned,
+            _ => return Err(bad()),
         };
         let nanos = |v: &str| -> Result<Duration, String> {
             let n: u64 = v.parse().map_err(|_| bad())?;
@@ -765,22 +789,22 @@ impl<'a> App<'a> {
             paused: flag(paused)?,
             synced: flag(synced)?,
         };
-        Ok((seg, snapshot))
+        Ok((seg, snapshot, nanos(planned)?))
     }
 
     /// Carry on from `handover_state`, taken from the same command line in
     /// another process. Called before the first frame. A segment that had
     /// already run out stays done without a second bell or notification.
     pub fn resume(&mut self, state: &str) -> Result<(), String> {
-        let (seg, snapshot) = self.parse_state(state)?;
+        let (seg, snapshot, planned) = self.parse_state(state)?;
         if seg != self.seg {
             self.go_to(seg, 0.0);
         }
         self.timer = Timer::resumed(&snapshot);
         // `--until` isn't read again when resuming (see `main::build_plan`):
-        // its length comes from here, for `b` to restart.
+        // its length comes from here, for `r` and `b` to restart.
         if self.cli.until.is_some() {
-            self.plan[seg].dur = snapshot.total;
+            self.plan[seg].dur = planned;
         }
         self.next_moment = Moment::Intro;
         self.sample();
@@ -795,7 +819,7 @@ impl<'a> App<'a> {
     /// frames. Its own clock runs on in between; this catches pauses, added
     /// time and segment changes, made there or sent from here.
     pub fn sync(&mut self, state: &str, now: f64) -> Result<(), String> {
-        let (seg, snapshot) = self.parse_state(state)?;
+        let (seg, snapshot, _) = self.parse_state(state)?;
         if seg != self.seg {
             // Moving on by itself gets the flash it would have had here.
             let moved_on = seg == self.seg + 1 && self.left.is_zero();
@@ -804,8 +828,13 @@ impl<'a> App<'a> {
                 self.switched_at = Some(now);
             }
         }
+        let left = self.left;
         self.timer = Timer::resumed(&snapshot);
         self.sample();
+        // More than the clocks' jitter: time was added, or it restarted.
+        if self.left > left + Duration::from_secs(1) {
+            self.time_added(now);
+        }
         // Time added after zero (or a restart) counts down again.
         if !self.left.is_zero() {
             self.finished_at = None;
@@ -858,22 +887,27 @@ impl<'a> App<'a> {
             ));
         }
         match (&self.cli.until, self.timer.synced(), self.timer.paused()) {
-            (Some(u), true, _) => Some(format!("until {u}")),
+            // The real end, as time may have been added, and `tomorrow` be today by now.
+            (Some(u), true, _) => Some(format!("until {}", self.ends(u))),
             // A --until timer that was paused (or restarted) is now a plain
             // countdown; say so, since it no longer ends at the time asked for.
             (Some(u), false, true) => Some(format!("paused  ·  no longer synced to {u}")),
-            (Some(u), false, false) => {
-                let fmt = if u.matches(':').count() == 2 {
-                    "%H:%M:%S"
-                } else {
-                    "%H:%M"
-                };
-                let ends = jiff::ZonedDateTime::now().saturating_add(self.left);
-                Some(format!("now ends {} (was {u})", ends.strftime(fmt)))
-            }
+            (Some(u), false, false) => Some(format!("now ends {} (was {u})", self.ends(u))),
             (None, _, true) => Some("paused".to_string()),
             (None, _, false) => None,
         }
+    }
+
+    /// When an `--until` timer ends: `17:30`, with the date if that's not
+    /// today, and seconds if `until` (as typed) or a synced end has them.
+    fn ends(&self, until: &str) -> String {
+        let at = self.wall.saturating_add(self.left);
+        // `left` is a few microseconds off `wall`: don't show 17:29 for 17:30.
+        let at = at.round(jiff::Unit::Second).unwrap_or(at);
+        let day = if at.date() == self.wall.date() { "" } else { "%Y-%m-%d " };
+        let secs = until.matches(':').count() == 2 || self.timer.synced() && at.second() != 0;
+        at.strftime(&format!("{day}%H:%M{}", if secs { ":%S" } else { "" }))
+            .to_string()
     }
 
     /// Progress through a sequence: `● ● ◐ ○` for short ones, `3/40` for long.
@@ -1977,8 +2011,29 @@ mod tests {
         assert!(new.completed());
         assert_eq!(new.tick(0.0), None);
 
+        // Restarting an --until goes by its planned length, not one with time
+        // added; an older timer sends only the total.
+        let until = Cli::try_parse_from(["t-", "--until", "17:30"]).unwrap();
+        let mut old = app_with(&until, &themes, &[30]);
+        old.remote("add 10m", 0.0).unwrap();
+        let state = old.handover_state();
+        for (state, mins) in [(&*state, 30), (state.rsplit_once(' ').unwrap().0, 40)] {
+            let mut new = app_with(&until, &themes, &[0]);
+            new.resume(state).unwrap();
+            assert_eq!(new.timer.total, Duration::from_secs(40 * 60));
+            new.remote("restart", 0.0).unwrap();
+            assert_eq!(new.timer.total, Duration::from_secs(mins * 60));
+        }
+
         let mut new = app_with(&cli, &themes, &[1]);
-        for bad in ["", "1 2 3", "5 1 1 1 0 0", "0 1 1 1 2 0", "0 x 1 1 0 0"] {
+        for bad in [
+            "",
+            "1 2 3",
+            "0 1 1 1 0 0 1 1",
+            "5 1 1 1 0 0",
+            "0 1 1 1 2 0",
+            "0 x 1 1 0 0",
+        ] {
             assert!(new.resume(bad).is_err(), "{bad:?}");
         }
     }
@@ -2311,6 +2366,76 @@ mod tests {
         assert!(app.help);
         key(&mut app, KeyCode::Char('q'));
         assert!(app.on_key(KeyCode::Char('q'), KeyModifiers::NONE, 1.0));
+    }
+
+    /// Make `secs` of the timer have passed.
+    fn aged(app: &mut App, secs: u64) {
+        app.timer = Timer::resumed(&Snapshot {
+            elapsed: Duration::from_secs(secs),
+            ..app.timer.snapshot()
+        });
+    }
+
+    #[test]
+    fn changed_time_after_zero_counts_from_now() {
+        let themes = crate::theme::builtin();
+        for args in [&["t-", "1m"][..], &["t-", "1m", "--confirm"]] {
+            let cli = Cli::try_parse_from(args).unwrap();
+            // The last segment, or the first one waiting: 3m over.
+            let mut app = app_with(&cli, &themes, if cli.confirm { &[5, 5] } else { &[5] });
+            aged(&mut app, 8 * 60);
+            assert!(app.tick(0.0).is_some());
+            app.remote("add 1m", 1.0).unwrap();
+            assert_eq!(app.tick(1.0), None, "not announced again");
+            assert_eq!(app.left_secs(), 60);
+            // A restart is as long as planned, also with no time left in the total.
+            app.remote("sub 90m", 2.0).unwrap();
+            assert!(app.tick(2.0).is_some());
+            assert!(app.remote("sub 1m", 2.0).unwrap_err().contains("already up"));
+            assert_eq!(app.overtime_secs(), app.timer.elapsed().as_secs(), "total is still 0");
+            app.remote("restart", 3.0).unwrap();
+            assert_eq!(app.tick(3.0), None);
+            assert_eq!(app.left_secs(), 300);
+        }
+    }
+
+    #[test]
+    fn until_shows_the_real_end() {
+        let cli = Cli::try_parse_from(["t-", "--until", "tomorrow 17:30"]).unwrap();
+        let themes = crate::theme::builtin();
+        let mut app = app_with(&cli, &themes, &[30]);
+        let at = |s: &str| s.parse::<jiff::ZonedDateTime>().unwrap();
+        app.timer = Timer::until(std::time::SystemTime::now() + Duration::from_secs(1800));
+        // Just short of the whole minute, as `left` is read before `wall`.
+        app.wall = at("2026-06-05T17:00:00[UTC]");
+        app.left = Duration::from_micros(1_799_999_990);
+        assert_eq!(app.state_text().as_deref(), Some("until 17:30"));
+        app.left += Duration::from_secs(90);
+        assert_eq!(app.state_text().as_deref(), Some("until 17:31:30"));
+        app.wall = at("2026-06-04T17:31:30[UTC]");
+        app.left = Duration::from_secs(86_400 - 90);
+        assert_eq!(app.state_text().as_deref(), Some("until 2026-06-05 17:30"));
+    }
+
+    #[test]
+    fn added_time_plans_aligned_effects_again() {
+        let cli = Cli::try_parse_from(["t-", "1m", "--effect-align", "10"]).unwrap();
+        let themes = crate::theme::builtin();
+        // The last mark is behind: no more effects planned.
+        let planned_out = |app: &mut App| {
+            aged(app, 105);
+            app.sample();
+            app.next_effect_at = f64::INFINITY;
+        };
+        let mut app = app_with(&cli, &themes, &[2]);
+        let mut view = app_with(&cli, &themes, &[2]);
+        planned_out(&mut app);
+        planned_out(&mut view);
+        view.sync(&app.handover_state(), 1.0).unwrap();
+        assert!(view.next_effect_at.is_infinite(), "nothing was added");
+        app.remote("add 20m", 2.0).unwrap();
+        view.sync(&app.handover_state(), 2.0).unwrap();
+        assert_eq!((app.next_effect_at, view.next_effect_at), (2.0, 2.0));
     }
 
     #[test]

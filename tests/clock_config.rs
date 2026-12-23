@@ -22,10 +22,14 @@ fn config_clock_is_a_default() {
     assert!(check(clock, &[]).0, "bare t- is a clock");
     assert!(check(clock, &["5m"]).0, "a duration wins");
     assert!(check(clock, &["--until", "17:00"]).0, "--until wins");
-    let (ok, err) = check(clock, &["--no-clock"]);
-    assert!(!ok && err.contains("DURATION"), "{err}");
-    let (ok, err) = check("", &[]);
-    assert!(!ok && err.contains("DURATION"), "{err}");
+    // A missing duration is never the config's fault.
+    for (config, args) in [(clock, &["--no-clock"][..]), ("", &[]), ("theme = \"nord\"\n", &[])] {
+        let (ok, err) = check(config, args);
+        assert!(
+            !ok && err.contains("DURATION") && !err.contains("in config"),
+            "{config:?}: {err}"
+        );
+    }
     // A bad value next to `clock = true` is reported as itself.
     let (ok, err) = check("clock = true\ndecimals = 5\n", &[]);
     assert!(!ok && err.contains("decimals") && !err.contains("DURATION"), "{err}");
