@@ -468,6 +468,10 @@ pub struct Cli {
     #[arg(long, hide = true, value_name = "NAME", requires = "resume_state")]
     pub view: Option<String>,
 
+    /// The folder the timer was started in, for relative paths (`t- ctl attach`)
+    #[arg(long, hide = true, value_name = "DIR")]
+    pub cwd: Option<PathBuf>,
+
     /// Frames per second while animating
     #[arg(long, default_value_t = 60, value_parser = clap::value_parser!(u32).range(5..=240))]
     pub fps: u32,

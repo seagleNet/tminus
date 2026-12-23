@@ -110,7 +110,8 @@ effects, segment changes, resizes, remote commands, suspends) and an hour of per
 numbers. If the timer won't start or looks wrong from the first frame, `t- --debug-report`
 writes one without the live parts and prints its path. If tminus crashes, it writes a
 `crash-*.txt` report there too, with the backtrace, and says where. Reports include your
-command line and config arguments, so glance over them before posting.
+command line and config arguments (but not the `--exec` command), so glance over them
+before posting.
 | `q` / `esc` | quit |
 
 `t- --help` lists every option. **Exit codes:** `0` the countdown finished, `1`

@@ -127,6 +127,11 @@ fn parse_cli() -> Result<(Cli, Config), ExitCode> {
         }
         Err(e) => bail(e),
     };
+    // Before anything looks at a relative path (--config, --sound).
+    if let Some(dir) = &cli.cwd {
+        std::env::set_current_dir(dir)
+            .map_err(|e| fail(&format!("can't enter the timer's folder {}: {e}", dir.display())))?;
+    }
     // Subcommands (status, ctl) talk to a running timer; option defaults don't apply.
     if cli.no_config || cli.command.is_some() {
         debug::set_invocation(&argv, None);
@@ -241,13 +246,11 @@ fn main() -> ExitCode {
         return fail(&format!("sound file {} not found", f.display()));
     }
 
-    // A viewer has no socket of its own: the timer it shows has the name.
-    let name = match cli.view {
-        Some(_) => None,
-        None => match timer_name(&cli, config.name.as_deref()) {
-            Ok(n) => n,
-            Err(e) => return fail(&e),
-        },
+    // Held until our socket is there, so no other timer takes the name meanwhile.
+    let names = control::lock_names().ok();
+    let name = match timer_name(&cli, config.name.as_deref()) {
+        Ok(n) => n,
+        Err(e) => return fail(&e),
     };
     let mut app = App::new(&cli, pools, &themes, theme, steps, timer);
     app.name = cli.view.clone().or_else(|| name.clone());
@@ -263,11 +266,13 @@ fn main() -> ExitCode {
         return ExitCode::SUCCESS;
     }
     // Remote control is best effort for the TUI, but the point of --headless.
-    let server = match name.as_deref().map(Server::start) {
-        Some(Ok(s)) => Some(s),
-        Some(Err(e)) if cli.headless => return fail(&format!("can't open the control socket: {e}")),
-        None | Some(Err(_)) => None,
+    let started = name.as_deref().map(Server::start).transpose();
+    let server = match started.inspect_err(|e| debug::event(format!("no remote control: {e}"))) {
+        Ok(s) => s,
+        Err(e) if cli.headless => return fail(&format!("can't open the control socket: {e}")),
+        Err(_) => None,
     };
+    drop(names);
     // A headless timer has no screen to show its generated name on.
     if cli.headless
         && cli.name.is_none()
@@ -410,11 +415,15 @@ fn print_out(bytes: &[u8]) -> ExitCode {
 /// (`t- @pomodoro` → `pomodoro`), else a title given on the command line,
 /// else the config's `name`, else at random (`eager-comet`); see `free_name`.
 fn timer_name(cli: &Cli, config_name: Option<&str>) -> Result<Option<String>, String> {
-    // A clock has nothing to control.
-    if cli.demo || cli.clock {
+    // A clock has nothing to control; a viewer has no socket of its own, as
+    // the timer it shows has the name.
+    if cli.demo || cli.clock || cli.view.is_some() {
         return Ok(None);
     }
     if let Some(n) = &cli.name {
+        if !control::name_fits(n) {
+            return Err(format!("the name `{n}` is too long for a control socket"));
+        }
         return match control::running_pid(n) {
             Some(pid) => Err(format!(
                 "a timer called `{n}` is already running (pid {pid}); stop it with \
@@ -517,12 +526,12 @@ fn serve(server: &mut Option<Server>, app: &mut App, now: f64) -> bool {
             "info" => app.info_line(app.cli.headless),
             // `t- ctl attach`: pass the timer on to a process with a window.
             "handover" if app.cli.headless && app.name.is_some() => {
-                let _ = writeln!(
-                    req.stream,
-                    "{}",
-                    control::handover_reply(&app.handover_state(), std::env::args_os().skip(1))
-                );
-                return true;
+                let reply = control::handover_reply(&app.handover_state(), std::env::args_os().skip(1));
+                // Whoever asked may be gone by now: then the timer stays here.
+                if writeln!(req.stream, "{reply}").is_ok() {
+                    return true;
+                }
+                continue;
             }
             "handover" => "error: this timer has a window already; attach without --take to view it".to_string(),
             "state" => control::handover_reply(&app.handover_state(), std::env::args_os().skip(1)),
@@ -586,13 +595,15 @@ fn announce(cli: &Cli, event: &Event, term: Option<&mut Term>) -> std::io::Resul
 
 /// Start `cmd` now, without letting it draw over the screen, and reap it on
 /// a background thread. Starting it right away matters: with --exit we may
-/// quit a moment later, and a started process outlives us.
+/// quit a moment later, and a started process outlives us: in a process group
+/// of its own, or the hangup of a terminal that closes with us would kill it.
 fn run_detached(mut cmd: std::process::Command) -> bool {
-    use std::process::Stdio;
+    use std::{os::unix::process::CommandExt, process::Stdio};
     let Ok(mut child) = cmd
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
+        .process_group(0)
         .spawn()
     else {
         return false;
@@ -768,7 +779,7 @@ fn run_headless(cli: &Cli, mut app: App, mut server: Option<Server>) -> std::io:
 /// Fire-and-forget desktop notification.
 fn notify(msg: &str) {
     let mut c = std::process::Command::new("notify-send");
-    c.args(["-u", "critical", "tminus", msg]);
+    c.args(["-u", "critical", "--", "tminus", msg]);
     run_detached(c);
 }
 
