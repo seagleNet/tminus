@@ -22,6 +22,8 @@ impl Dir {
         for sub in ["a", "b", "bin"] {
             std::fs::create_dir_all(dir.join(sub)).unwrap();
         }
+        // Errors without a terminal go to `notify-send`: keep them off the real desktop.
+        script(&dir.join("bin/notify-send"), "");
         Dir(dir)
     }
 
@@ -113,6 +115,10 @@ fn in_terminal(mut cmd: Command) -> Running {
         .stdout(slave.try_clone().unwrap())
         .stderr(slave);
     // SAFETY: only async-signal-safe calls between fork and exec.
+    #[allow(
+        clippy::cast_lossless,
+        reason = "TIOCSCTTY is a u32 on macOS, already the right type on Linux"
+    )]
     unsafe {
         cmd.pre_exec(|| {
             libc::setsid();
