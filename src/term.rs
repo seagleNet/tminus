@@ -162,6 +162,88 @@ pub enum Input {
     HungUp,
 }
 
+/// Wait up to `timeout` for input on `tty` or its hangup.
+#[cfg(all(unix, not(target_os = "macos")))]
+fn wait_tty(tty: &std::fs::File, timeout: std::time::Duration) -> io::Result<Input> {
+    use std::os::fd::AsRawFd;
+    let mut pfd = libc::pollfd {
+        fd: tty.as_raw_fd(),
+        events: libc::POLLIN,
+        revents: 0,
+    };
+    let ms = timeout.as_millis().min(i32::MAX as u128) as i32;
+    // SAFETY: `pfd` is a single valid, writable pollfd.
+    let n = unsafe { libc::poll(&raw mut pfd, 1, ms) };
+    if n < 0 {
+        return interrupted();
+    }
+    Ok(if pfd.revents & (libc::POLLHUP | libc::POLLERR | libc::POLLNVAL) != 0 {
+        Input::HungUp
+    } else if pfd.revents & libc::POLLIN != 0 {
+        Input::Ready
+    } else {
+        Input::None
+    })
+}
+
+#[cfg(target_os = "macos")]
+use select_tty as wait_tty;
+
+/// `wait_tty` for macOS, whose `poll` doesn't take `/dev/tty` (it reports
+/// `POLLNVAL`, which looks like a hangup). `select` does, but calls a hung-up
+/// terminal readable: then there is nothing to read. Built for tests too, so
+/// Linux checks it.
+#[cfg(any(target_os = "macos", all(unix, test)))]
+fn select_tty(tty: &std::fs::File, timeout: std::time::Duration) -> io::Result<Input> {
+    use std::os::fd::AsRawFd;
+    let fd = tty.as_raw_fd();
+    if fd as usize >= libc::FD_SETSIZE {
+        return Err(io::Error::other("too many open files to wait for the terminal"));
+    }
+    // macOS refuses very long waits; callers wait again anyway.
+    let timeout = timeout.min(std::time::Duration::from_secs(3600));
+    let mut tv = libc::timeval {
+        tv_sec: timeout.as_secs() as libc::time_t,
+        #[allow(clippy::cast_lossless, reason = "an i32 on macOS, an i64 on Linux")]
+        tv_usec: timeout.subsec_micros() as libc::suseconds_t,
+    };
+    // SAFETY: an fd_set of zeros is an empty one, `fd` is open and below
+    // FD_SETSIZE, and the pointers are valid (or null: not waited for).
+    let n = unsafe {
+        let mut set: libc::fd_set = std::mem::zeroed();
+        libc::FD_SET(fd, &raw mut set);
+        libc::select(
+            fd + 1,
+            &raw mut set,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            &raw mut tv,
+        )
+    };
+    if n <= 0 {
+        return if n < 0 { interrupted() } else { Ok(Input::None) };
+    }
+    let mut waiting: libc::c_int = 0;
+    // SAFETY: FIONREAD writes one int.
+    let asked = unsafe { libc::ioctl(fd, libc::FIONREAD, &raw mut waiting) };
+    Ok(if asked < 0 || waiting <= 0 {
+        Input::HungUp
+    } else {
+        Input::Ready
+    })
+}
+
+/// The last error, unless a signal (e.g. SIGWINCH on resize) cut the wait short.
+#[cfg(unix)]
+fn interrupted() -> io::Result<Input> {
+    let e = io::Error::last_os_error();
+    if e.kind() == io::ErrorKind::Interrupted {
+        Ok(Input::None)
+    } else {
+        Err(e)
+    }
+}
+
 /// Passes writes on, counting the bytes (for the debug panel).
 struct Counted<W> {
     inner: W,
@@ -287,32 +369,9 @@ impl Term {
     /// it when this reports `Ready`; a hangup surfaces here as `HungUp`.
     #[cfg(unix)]
     pub fn wait_input(&mut self, timeout: std::time::Duration) -> io::Result<Input> {
-        use std::os::fd::AsRawFd;
-        let mut pfd = libc::pollfd {
-            fd: self.tty.as_raw_fd(),
-            events: libc::POLLIN,
-            revents: 0,
-        };
-        let ms = timeout.as_millis().min(i32::MAX as u128) as i32;
-        // SAFETY: `pfd` is a single valid, writable pollfd.
-        let n = unsafe { libc::poll(&raw mut pfd, 1, ms) };
-        if n < 0 {
-            let e = io::Error::last_os_error();
-            // A signal (e.g. SIGWINCH on resize) cut the wait short.
-            return if e.kind() == io::ErrorKind::Interrupted {
-                Ok(Input::None)
-            } else {
-                Err(e)
-            };
-        }
-        Ok(if pfd.revents & (libc::POLLHUP | libc::POLLERR | libc::POLLNVAL) != 0 {
-            Input::HungUp
-        } else if pfd.revents & libc::POLLIN != 0 && self.eat_late_reply()? {
-            Input::None
-        } else if pfd.revents & libc::POLLIN != 0 {
-            Input::Ready
-        } else {
-            Input::None
+        Ok(match wait_tty(&self.tty, timeout)? {
+            Input::Ready if self.eat_late_reply()? => Input::None,
+            input => input,
         })
     }
 
@@ -655,7 +714,6 @@ pub fn probe(out: &mut impl Write, tty: &std::fs::File, wait: std::time::Duratio
 #[cfg(unix)]
 fn query_background(out: &mut impl Write, tty: &std::fs::File, wait: std::time::Duration) -> Probe {
     use std::io::Read;
-    use std::os::fd::AsRawFd;
     let start = std::time::Instant::now();
     if out
         .write_all(b"\x1b]11;?\x1b\\\x1b[c")
@@ -672,14 +730,7 @@ fn query_background(out: &mut impl Write, tty: &std::fs::File, wait: std::time::
         if left.is_zero() {
             break;
         }
-        let mut pfd = libc::pollfd {
-            fd: tty.as_raw_fd(),
-            events: libc::POLLIN,
-            revents: 0,
-        };
-        // SAFETY: `pfd` is a single valid, writable pollfd.
-        let n = unsafe { libc::poll(&raw mut pfd, 1, left.as_millis().max(1) as i32) };
-        if n <= 0 || pfd.revents & libc::POLLIN == 0 {
+        if !matches!(wait_tty(tty, left), Ok(Input::Ready)) {
             break;
         }
         match (&*tty).read(&mut buf) {
@@ -752,6 +803,29 @@ pub fn restore() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Both ways to wait for the terminal tell input, silence and a hangup
+    /// apart: a hangup taken for input makes crossterm spin at 100% CPU.
+    #[cfg(unix)]
+    #[test]
+    fn waiting_tells_input_from_a_hangup() {
+        // `null_mut` also for openpty's const pointers: on macOS they are `*mut`.
+        use std::{fs::File, os::fd::FromRawFd, ptr::null_mut as null, time::Duration};
+        for wait in [wait_tty, select_tty] {
+            let (mut master, mut slave) = (0, 0);
+            // SAFETY: valid pointers; the name, settings and size may be null.
+            let opened = unsafe { libc::openpty(&raw mut master, &raw mut slave, null(), null(), null()) };
+            assert_eq!(opened, 0);
+            // SAFETY: openpty just opened both, and nothing else owns them.
+            let (mut master, tty) = unsafe { (File::from_raw_fd(master), File::from_raw_fd(slave)) };
+            assert_eq!(wait(&tty, Duration::from_millis(20)).unwrap(), Input::None);
+            master.write_all(b"x\n").unwrap();
+            assert_eq!(wait(&tty, Duration::from_secs(5)).unwrap(), Input::Ready);
+            assert_eq!(io::Read::read(&mut &tty, &mut [0; 8]).unwrap(), 2);
+            drop(master);
+            assert_eq!(wait(&tty, Duration::from_secs(5)).unwrap(), Input::HungUp);
+        }
+    }
 
     #[test]
     fn reads_the_replies_for_the_report() {
