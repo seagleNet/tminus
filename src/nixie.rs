@@ -1336,8 +1336,9 @@ pub fn title(text: &str, max_w: usize, style: Style) -> Option<Glyphs> {
     let min = style.min_title_tube();
     (min..=(max_w / 12).clamp(min, TITLE_TUBE_W))
         .rev()
+        // Only the one that fits is drawn: each size drawn takes a place in `Field::get`'s cache.
+        .find(|&w| slots(text, w, style.separator).last().map_or(0, |s| s.x + s.w) <= max_w)
         .map(|w| sized(&[(0, text.to_string())], w, style))
-        .find(|g| g.w <= max_w)
 }
 
 /// `lines` (which `supports`) in tubes `tube_w` cells wide, each from the
@@ -2844,6 +2845,21 @@ mod tests {
         assert_eq!(nt.dy, by);
         assert_eq!(nt.slots.len(), 5);
         assert!(title("a much too long title for this", 40, Style::default()).is_none());
+    }
+
+    /// Sizes a long title is too wide for don't push the clock's tubes out of the cache.
+    #[test]
+    fn a_long_title_keeps_the_clocks_tubes_cached() {
+        let style = Style::default();
+        let clock = || {
+            glyphs("24:59", 198, 40, style, false)
+                .and_then(|g| g.nixie)
+                .expect("fits")
+        };
+        let before = clock();
+        let title = title("Write the report", 196, style).expect("fits");
+        assert!(title.w <= 196 && title.nixie.expect("tubes").slots[0].w < TITLE_TUBE_W - 3);
+        assert!(Rc::ptr_eq(&before.field, &clock().field));
     }
 
     #[test]

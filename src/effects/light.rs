@@ -79,11 +79,14 @@ impl Effect for Highlight {
         const HOLD: f32 = 16.0 / 60.0;
         let th = sc.th();
         let span = (sc.tw() + th).saturating_sub(2).max(1) as f32;
+        // Per diagonal: `ease_inverse` is too slow to run for every cell.
+        let at: Vec<f32> = (0..sc.tw() + th)
+            .map(|d| SWEEP * ease_inverse(ease_in_out_circ, d as f32 / span))
+            .collect();
         for i in 0..sc.len() {
             let Some(cell) = sc.settled(i) else { continue };
             let (r, c) = sc.rc(i);
-            let at = SWEEP * ease_inverse(ease_in_out_circ, (c + th - 1 - r) as f32 / span);
-            let lt = t - at;
+            let lt = t - at[c + th - 1 - r];
             let bright = cell.fg.brightness(1.75);
             let col = if lt < 0.0 {
                 cell.fg
@@ -150,11 +153,14 @@ impl Effect for Sweep {
         let gray = const { Rgb::hex("#808080") };
         let tw = sc.tw();
         let span = tw.saturating_sub(1).max(1) as f32;
+        // Per column: `ease_inverse` is too slow to run for every cell.
+        let at: Vec<f32> = (0..tw)
+            .map(|c| PASS * ease_inverse(ease_in_out_circ, c as f32 / span))
+            .collect();
         for i in 0..sc.len() {
             let c = sc.rc(i).1;
             let (x, y) = sc.pos(i);
-            let first = PASS * ease_inverse(ease_in_out_circ, (tw - 1 - c) as f32 / span);
-            let second = PASS + PASS * ease_inverse(ease_in_out_circ, c as f32 / span);
+            let (first, second) = (at[tw - 1 - c], PASS + at[c]);
             let (at, pass) = if t >= second { (second, 2) } else { (first, 1) };
             let lt = t - at;
             if lt < 0.0 {
@@ -796,7 +802,7 @@ impl Effect for VhsTape {
             let h = hash(self.seed ^ (r as u64) << 32 ^ slot);
             let in_wave = (r as f32 - wave_row).abs() < 1.5;
             let (shift, tint) = if t < GLITCH && (hash01(h) < 0.06 || in_wave) {
-                let amount = if in_wave { 3 } else { (h >> 8) as i32 % 7 - 3 };
+                let amount = if in_wave { 3 } else { ((h >> 8) % 7) as i32 - 3 };
                 (amount, Some(colors[(h >> 16) as usize % colors.len()]))
             } else {
                 (0, None)

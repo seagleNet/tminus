@@ -359,6 +359,13 @@ pub fn wrappings(chars: &[char], width: &[f32]) -> Vec<Vec<std::ops::Range<usize
         }
         (s < e).then_some(s..e)
     };
+    // Widths up to each character, so a line's width is one subtraction.
+    // `f64`: sums of `f32` widths stay exact, so equal lines tie.
+    let mut upto = vec![0.0f64];
+    upto.extend(width.iter().scan(0.0, |sum, &w| {
+        *sum += f64::from(w);
+        Some(*sum)
+    }));
     let m = cuts.len();
     // best[n][b]: over n lines up to cut b, the narrowest widest line, and the cut before.
     let mut best = vec![vec![None::<(f32, usize)>; m]; 5];
@@ -369,7 +376,7 @@ pub fn wrappings(chars: &[char], width: &[f32]) -> Vec<Vec<std::ops::Range<usize
                 let (Some((before, _)), Some(r)) = (best[n - 1][a], line(a, b)) else {
                     continue;
                 };
-                let w = before.max(width[r].iter().sum());
+                let w = before.max((upto[r.end] - upto[r.start]) as f32);
                 if best[n][b].is_none_or(|(bw, _)| w < bw) {
                     best[n][b] = Some((w, a));
                 }
