@@ -271,18 +271,27 @@ pub fn make_seeded(kind: Kind, sc: &Scene, seed: u64) -> Box<dyn Effect> {
     make(kind, sc, &mut rand::rngs::StdRng::seed_from_u64(seed))
 }
 
-/// Exactly how long `make_seeded(kind, sc, seed)` runs on this scene, found
-/// by playing a copy off-screen.
+/// Steps a second `measure` looks at.
+const MEASURE_RATE: f32 = 120.0;
+
+/// How long `make_seeded(kind, sc, seed)` runs on this scene, to a step of
+/// `MEASURE_RATE`. A binary search, as playing a copy to its end stalls the
+/// clock on a big terminal: whether an effect is done must depend on `t`
+/// alone, not on the frames drawn before (`every_effect_finishes` checks it).
 pub fn measure(kind: Kind, sc: &Scene, seed: u64) -> f32 {
-    const STEP: f32 = 1.0 / 120.0;
     let mut fx = make_seeded(kind, sc, seed);
     let mut scratch = Frame::new(sc.sw.max(0) as u16, sc.sh.max(0) as u16);
-    let mut t = 0.0;
-    while !fx.draw(sc, t, &mut scratch) && t < 15.0 {
+    let (mut lo, mut hi) = (0u16, 15 * MEASURE_RATE as u16);
+    while lo < hi {
+        let mid = lo.midpoint(hi);
         scratch.clear();
-        t += STEP;
+        if fx.draw(sc, f32::from(mid) / MEASURE_RATE, &mut scratch) {
+            hi = mid;
+        } else {
+            lo = mid + 1;
+        }
     }
-    t
+    f32::from(lo) / MEASURE_RATE
 }
 
 pub fn make(kind: Kind, sc: &Scene, rng: &mut impl Rng) -> Box<dyn Effect> {
@@ -560,6 +569,7 @@ mod tests {
 
     /// Every effect must settle: run each one frame by frame and require it to
     /// report done within a generous bound, for a few layouts and seeds.
+    /// `measure`, which skips frames, must find the same end.
     #[test]
     fn every_effect_finishes() {
         const LIMIT: f32 = 15.0;
@@ -602,14 +612,18 @@ mod tests {
                         blink_dark: false,
                         pulse: 0.0,
                     };
-                    let mut rng = StdRng::seed_from_u64(seed);
-                    let mut fx = make(kind, &sc, &mut rng);
+                    let mut fx = make_seeded(kind, &sc, seed);
                     let mut frame = Frame::new(sw as u16, sh as u16);
-                    let mut t = 0.0;
+                    let (mut n, mut t) = (0u16, 0.0);
                     while !fx.draw(&sc, t, &mut frame) {
-                        t += 1.0 / 60.0;
+                        n += 1;
+                        t = f32::from(n) / MEASURE_RATE;
                         assert!(t < LIMIT, "{kind:?} still running after {LIMIT}s on {sw}x{sh}");
                     }
+                    assert!(
+                        (measure(kind, &sc, seed) - t).abs() < 1e-6,
+                        "{kind:?} measured wrong on {sw}x{sh}"
+                    );
                 }
             }
         }
