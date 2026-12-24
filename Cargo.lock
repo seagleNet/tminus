@@ -627,7 +627,7 @@ dependencies = [
 
 [[package]]
 name = "tminus"
-version = "0.10.3"
+version = "0.11.0"
 dependencies = [
  "clap",
  "clap_complete",
