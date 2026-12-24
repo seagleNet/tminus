@@ -85,7 +85,7 @@ effects (highlight, colorshift, spotlights) are invisible in text snapshots.
 
 ## Release status
 
-- **Released:** 0.1.0, 0.2.0, 0.3.0 (all 2026-11-12), 0.3.1 and 0.4.0 (2026-11-14), 0.5.0 (2026-11-21), 0.6.0 and 0.7.0 (2026-11-22, the nixie font), 0.8.0 (2026-11-23, debug panel, less output and CPU), 0.9.0 (2026-11-29, `--clock`, debug reports), 0.10.0 (2026-12-13, the VFD font), 0.10.1 (2026-12-13, nixie done-text wrapping, even glow in big tubes), 0.10.2 (2026-12-13, chrono replaced by jiff), 0.10.3 (2026-12-13, nixie wires hinted like pixel art): public repo, tags with GitHub release
+- **Released:** 0.1.0, 0.2.0, 0.3.0 (all 2026-11-12), 0.3.1 and 0.4.0 (2026-11-14), 0.5.0 (2026-11-21), 0.6.0 and 0.7.0 (2026-11-22, the nixie font), 0.8.0 (2026-11-23, debug panel, less output and CPU), 0.9.0 (2026-11-29, `--clock`, debug reports), 0.10.0 (2026-12-13, the VFD font), 0.10.1 (2026-12-13, nixie done-text wrapping, even glow in big tubes), 0.10.2 (2026-12-13, chrono replaced by jiff), 0.10.3 (2026-12-13, nixie wires hinted like pixel art), 0.11.0 (2026-12-24, audit fixes, runs on macOS): public repo, tags with GitHub release
   binaries (`release.yml`), published on crates.io (`cargo install tminus`). The README GIFs
   were re-recorded for 0.6.0 (2026-11-22, the reworked effects); `nixie.gif` added for 0.7.0, `vfd.gif` for 0.10.0 (its tape `vhs/vfd.tape` inlines `common.tape` at 1280x640: vhs ignored a `Set` after `Source`).
 - Next release: first `cargo update` as its own commit (stays within `rust-version`, so run
@@ -98,12 +98,6 @@ effects (highlight, colorshift, spotlights) are invisible in text snapshots.
   `## New` / `## Fixes` / `## Changes` / `## Docs` sections of short user-facing bullets (what
   changed for someone running `t-`, options in backticks, no internals), then the
   `**Full Changelog**: .../compare/vPREV...vX.Y.Z` line. `cargo publish`'s verify step builds the packaged copy into the shared `target/` and leaves `target/debug/t-` pointing at `target/package/` sources (edits then look "fresh"): run `cargo clean -p tminus` afterwards.
-- For the next release's notes (behavior changes since 0.10.3; remove once released): `1h30` is
-  now 1h 30m, not 1h 0m 30s (a number without a unit counts in the next smaller one); junk in a
-  duration (`1h,30m`, `10m+5m`) is an error, not cut off; `r` restarts at the planned length,
-  dropping added time; time added after zero counts from now, and removing it then is refused;
-  `--until`'s status line shows the real end (with the date if not today), not the text typed;
-  `--alert`/`--every` refuse negative numbers, `nan` and `inf`; `debug_report` isn't a config key.
 - AUR: not submitted yet (registrations were closed). When it opens: `updpkgsums` +
   `makepkg --printsrcinfo > .SRCINFO` in `packaging/aur/`.
 - Never tested for real: Waybar itself (current Omarchy has omarchy-shell instead; `t- ctl status
