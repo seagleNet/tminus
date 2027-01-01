@@ -16,7 +16,7 @@ that replay every so often.
 - **Themes**: on Omarchy, every installed theme with its real colors (custom
   ones too), defaulting to the active one; built-in versions of the stock themes
   elsewhere; and your own.
-- **Final-seconds alert**: the background (or nixie tubes, or the VFD) pulses with each
+- **Final-seconds alert**: the background (or nixie tubes, the VFD, or the flip segments) pulses with each
   tick. Effects only start if they'll finish before then, so short timers get
   short effects (a 10-second one gets none).
 - **Accurate**: duration timers keep counting through suspend (Linux and
@@ -33,6 +33,9 @@ that replay every so often.
 - **VFD** (`--font vfd`): a vacuum fluorescent display like an AV receiver's,
   in dot matrix or segments, with glow, the grid mesh and status indicators
   (see [VFD](#vfd)).
+- **Flip segments** (`--font flip-segment`): painted segments that turn to show or
+  hide, like an electromechanical sign, with their own `segmentsweep` effect
+  (see [Flip segments](#flip-segments)).
 - Tenths/hundredths of a second, a progress bar, large or small titles, and
   overtime counting after zero.
 
@@ -85,6 +88,7 @@ t- 25m --done-text BREAK          # a big word instead of 00:00 at the end
 t- 3h --hide-seconds              # 2h 59m instead of 2:59:59
 t- 25m --font nixie --flicker     # nixie tubes (see Nixie tubes below)
 t- 25m --font vfd --vfd-style mixed   # an AV receiver's display (see VFD below)
+t- 25m --font flip-segment       # painted flip segments (see Flip segments below)
 t- 25m --sound ~/ding.ogg --exec 'hyprctl notify 1 5000 0 "done"'   # at zero
 t- --until 9:00 --status-pos bottom --status-align right   # status line in the corner
 t- 25m --exit && notify-send "break time"
@@ -187,6 +191,29 @@ under the display, in the same pixels as the digits; one that doesn't fit that w
 plain text). A long `--done-text` wraps onto several lines (at spaces,
 or after `-` and `/`) when that gives bigger characters, left-aligned, the
 shorter lines filled out with unlit positions like a real multi-line display. All effects play over the display.
+
+## Flip segments
+
+`--font flip-segment` draws the clock as an electromechanical flip-segment
+display: each segment is a small vane, painted fluorescent yellow-green on one
+side and black on the other, that turns to show or hide. Nothing lights up, so
+there is no glow; the hidden segments show faintly. As a digit changes, only the
+segments that differ turn (slower than the real ones, so you can see it;
+`--no-tick-fx` switches at once).
+
+| To | Use |
+|---|---|
+| build the characters | `--flip-style segment` (16 segments, the default), `mixed` (7-segment digits, 16-segment letters) |
+| change the color | `--flip-color theme` (the theme's colors), `theme-solid` (one color), `theme-heavy` (drifting) |
+| put it in a black housing | `--flip-panel` (it covers a transparent terminal's background there; left out where only the bare clock fits) |
+| change the look | `--unlit` (how much the hidden segments show), `--blink` (the colon), `--brightness` |
+
+The `segmentsweep` effect turns every segment to its painted side and back,
+character by character, like a display testing itself. It's the only effect with this font
+unless you pick others with `--effect` (`--effect all`); they play over the hidden
+segments. `24:59` needs 80 columns; in a smaller window the clock falls back to the
+other fonts, in the same color. A large title is in block letters, and a long
+`--done-text` wraps onto several lines when that gives bigger characters.
 
 ## Sequences
 
@@ -313,7 +340,7 @@ alert = 15
 status-pos = "bottom"
 status-align = "right"
 status-time = "now"     # or "left", "off"
-font = "nixie"           # or "vfd" (with vfd-style = "segment", vfd-panel = true, ...)
+font = "nixie"           # or "flip-segment", or "vfd" (with vfd-style = "segment", vfd-panel = true, ...)
 glow = 80               # nixie and VFD glow, 0-100
 background = "dark"     # or "terminal", "theme"
 name = "work"           # timers are called work, then eager-work, ...

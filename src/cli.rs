@@ -6,6 +6,7 @@ use clap::{Parser, Subcommand};
 
 use crate::{
     effects,
+    flip::{Look as FlipLook, Tint as FlipTint},
     font::FontKind,
     nixie::{Separator, SmallTubes, Tint},
     vfd::{Look as VfdLook, Tint as VfdTint},
@@ -215,7 +216,7 @@ pub struct Cli {
 
     /// Effects to use, comma-separated, or none (see --list-effects); `all` is
     /// all but matrix-heavy, `-NAME` takes one out (`all,-matrix`, or just `-matrix`)
-    /// [default: all, picked at random; slotmachine with --font nixie]
+    /// [default: all, picked at random; slotmachine with --font nixie, segmentsweep with flip-segment]
     // `Set` (not the default `Append`) so a command-line --effect replaces the config's list.
     // The names are left out of --help (all 39, three times); --list-effects has them,
     // and shell completion still offers them.
@@ -272,9 +273,9 @@ pub struct Cli {
     #[arg(long, hide = true, overrides_with = "glass_tip")]
     pub no_glass_tip: bool,
 
-    /// How strongly the unlit symbols (nixie) or dots and segments (vfd) show (0 = not at all)
+    /// How strongly the unlit symbols (nixie) or dots and segments (vfd, flip-segment) show (0 = not at all)
     #[arg(long, default_value_t = 30, value_name = "0-100", value_parser = clap::value_parser!(u8).range(0..=100),
-          help_heading = "Nixie and VFD fonts")]
+          help_heading = "Nixie, VFD and flip-segment fonts")]
     pub unlit: u8,
 
     /// How strongly the digits glow (0 = not at all)
@@ -284,7 +285,7 @@ pub struct Cli {
 
     /// How bright the lit digits are, glow included (--glow sets the glow's share)
     #[arg(long, default_value_t = 100, value_name = "1-100", value_parser = clap::value_parser!(u8).range(1..=100),
-          help_heading = "Nixie and VFD fonts")]
+          help_heading = "Nixie, VFD and flip-segment fonts")]
     pub brightness: u8,
 
     /// How small tubes are drawn: octants (crisp wires, no glow) where the terminal draws them, or half blocks
@@ -300,7 +301,11 @@ pub struct Cli {
     pub separator: Separator,
 
     /// Blink the separator: lit one second, dark the next
-    #[arg(long, overrides_with = "no_blink", help_heading = "Nixie and VFD fonts")]
+    #[arg(
+        long,
+        overrides_with = "no_blink",
+        help_heading = "Nixie, VFD and flip-segment fonts"
+    )]
     pub blink: bool,
     #[arg(long, hide = true, overrides_with = "blink")]
     pub no_blink: bool,
@@ -342,6 +347,20 @@ pub struct Cli {
     pub no_vfd_icons: bool,
     #[arg(long, hide = true, overrides_with = "no_vfd_icons")]
     pub vfd_icons: bool,
+
+    /// How the flip display's characters are built: 16 segments, or 7-segment digits with 16-segment letters
+    #[arg(long, value_enum, default_value_t = FlipLook::Segment, value_name = "STYLE", help_heading = "Flip-segment font")]
+    pub flip_style: FlipLook,
+
+    /// Color of the flip display's painted segments
+    #[arg(long, value_enum, default_value_t = FlipTint::Paint, value_name = "COLOR", help_heading = "Flip-segment font")]
+    pub flip_color: FlipTint,
+
+    /// Put the flip display in a black housing (covers a transparent terminal's background there)
+    #[arg(long, overrides_with = "no_flip_panel", help_heading = "Flip-segment font")]
+    pub flip_panel: bool,
+    #[arg(long, hide = true, overrides_with = "flip_panel")]
+    pub no_flip_panel: bool,
 
     /// Draw icons (the VFD's indicators) as plain Unicode symbols, for fonts without Nerd Font icons
     #[arg(long, overrides_with = "nerdfont")]
@@ -415,7 +434,7 @@ pub struct Cli {
     #[arg(long, value_name = "N", value_parser = clap::value_parser!(u8).range(1..=40))]
     pub scale: Option<u8>,
 
-    /// Flash the background (nixie: the tubes) during the last SECS seconds (0 = off). Effect replays
+    /// Flash the background (nixie, vfd, flip-segment: the digits) during the last SECS seconds (0 = off). Effect replays
     /// also stop in this window (the last 10s when 0) so the seconds stay readable
     #[arg(long, default_value_t = 10.0, value_name = "SECS", value_parser = parse_secs)]
     pub alert: f64,
@@ -881,7 +900,7 @@ mod tests {
         assert_eq!(complete("--fo"), ["--font"]);
         assert_eq!(
             complete("--font "),
-            ["auto", "shadow", "block", "plain", "nixie", "vfd"]
+            ["auto", "shadow", "block", "plain", "nixie", "vfd", "flip-segment"]
         );
         // Options after several durations, and comma-separated lists.
         assert!(complete("25m 5m --ef").contains(&"--effect".to_string()));

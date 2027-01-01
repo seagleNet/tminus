@@ -16,6 +16,8 @@ pub struct Glyphs {
     /// The display, for the VFD font: the clock's, and the title's under it.
     pub vfd: Option<crate::vfd::Layout>,
     pub vfd_title: Option<crate::vfd::Layout>,
+    /// The clock's display, for the flip-segment font (its titles are block letters).
+    pub flip: Option<crate::flip::Layout>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, clap::ValueEnum)]
@@ -32,6 +34,8 @@ pub enum FontKind {
     Nixie,
     /// A vacuum fluorescent display, like an AV receiver's (see the VFD options).
     Vfd,
+    /// Painted segments that turn to show or hide (see the flip-segment options).
+    FlipSegment,
 }
 
 // ANSI Shadow digits. Each row of a glyph has the same width.
@@ -230,6 +234,7 @@ pub fn block(text: &str, scale: usize) -> Glyphs {
         nixie_title: None,
         vfd: None,
         vfd_title: None,
+        flip: None,
     }
 }
 
@@ -267,6 +272,7 @@ fn from_rows(rows: &[Vec<(char, usize)>]) -> Glyphs {
         nixie_title: None,
         vfd: None,
         vfd_title: None,
+        flip: None,
     }
 }
 
@@ -302,6 +308,10 @@ pub fn stack(top: &Glyphs, gap: usize, bottom: &Glyphs) -> (Glyphs, usize) {
         v.dx += tx;
         v
     });
+    let flip = top.flip.clone().map(|mut l| {
+        l.dx += tx;
+        l
+    });
     let vfd_title = bottom.vfd.clone().map(|mut v| {
         v.dx += bx;
         v.dy += by;
@@ -317,6 +327,7 @@ pub fn stack(top: &Glyphs, gap: usize, bottom: &Glyphs) -> (Glyphs, usize) {
             nixie_title,
             vfd,
             vfd_title,
+            flip,
         },
         by,
     )
@@ -397,18 +408,24 @@ pub fn wrappings(chars: &[char], width: &[f32]) -> Vec<Vec<std::ops::Range<usize
         .collect()
 }
 
+/// The looks of the fonts that have options.
+#[derive(Clone, Copy, Default)]
+pub struct Styles {
+    pub nixie: crate::nixie::Style,
+    pub vfd: crate::vfd::Style,
+    pub flip: crate::flip::Style,
+}
+
 /// Render `text` with `kind`, falling back to smaller fonts if it won't fit
 /// in `max_w` x `max_h`.
 /// With `scale`, the block font is used at exactly that size if it fits.
-#[allow(clippy::too_many_arguments, reason = "the text, its room and each font's options")]
 pub fn render(
     text: &str,
     kind: FontKind,
     max_w: usize,
     max_h: usize,
     scale: Option<usize>,
-    nixie: crate::nixie::Style,
-    vfd: crate::vfd::Style,
+    styles: Styles,
     wrap: bool,
 ) -> Glyphs {
     let fits = |g: &Glyphs| g.w <= max_w && g.h <= max_h;
@@ -423,11 +440,15 @@ pub fn render(
     // Text the chosen font can't draw (e.g. a word for --done-text) goes to the
     // block font, which has letters, or else plain text.
     let kind = match kind {
-        FontKind::Nixie => match crate::nixie::glyphs(text, max_w, max_h, nixie, wrap) {
+        FontKind::Nixie => match crate::nixie::glyphs(text, max_w, max_h, styles.nixie, wrap) {
             Some(g) => return g,
             None => FontKind::Auto,
         },
-        FontKind::Vfd => match crate::vfd::glyphs(text, max_w, max_h, vfd, wrap) {
+        FontKind::Vfd => match crate::vfd::glyphs(text, max_w, max_h, styles.vfd, wrap) {
+            Some(g) => return g,
+            None => FontKind::Auto,
+        },
+        FontKind::FlipSegment => match crate::flip::glyphs(text, max_w, max_h, styles.flip, wrap) {
             Some(g) => return g,
             None => FontKind::Auto,
         },
@@ -445,7 +466,7 @@ pub fn render(
             if fits(&g) {
                 g
             } else {
-                render(plain_text, FontKind::Auto, max_w, max_h, None, nixie, vfd, wrap)
+                render(plain_text, FontKind::Auto, max_w, max_h, None, styles, wrap)
             }
         }
         FontKind::Block => {
@@ -457,7 +478,7 @@ pub fn render(
             let g = block(text, s);
             if fits(&g) { g } else { plain(plain_text) }
         }
-        FontKind::Auto | FontKind::Nixie | FontKind::Vfd => {
+        FontKind::Auto | FontKind::Nixie | FontKind::Vfd | FontKind::FlipSegment => {
             let g = shadow(text);
             if fits(&g) {
                 return g;

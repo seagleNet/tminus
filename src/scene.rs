@@ -47,6 +47,10 @@ pub struct Target {
     pub vfd_look: Option<crate::vfd::Style>,
     /// The VFD's status indicators lit this frame.
     pub icons: std::cell::Cell<crate::vfd::Icons>,
+    /// The clock's display, with the flip-segment font.
+    pub flip: Option<crate::flip::Layout>,
+    /// The flip-segment font's look, kept when the text falls back to another font.
+    pub flip_look: Option<crate::flip::Style>,
 }
 
 impl Target {
@@ -65,6 +69,8 @@ impl Target {
             vfd_title: None,
             vfd_look: None,
             icons: std::cell::Cell::default(),
+            flip: None,
+            flip_look: None,
         }
     }
 
@@ -84,6 +90,13 @@ impl Target {
         if let Some(v) = &g.vfd {
             self.vfd_look = Some(v.style);
         }
+        if let (Some(new), Some(old)) = (&mut g.flip, &self.flip) {
+            new.follow(old, now, fx_until);
+        }
+        if let Some(l) = &g.flip {
+            self.flip_look = Some(l.style);
+        }
+        self.flip = g.flip;
         // A VFD switches at once: no tick scramble.
         let tick = g.vfd.is_none();
         self.vfd = g.vfd;
@@ -130,13 +143,13 @@ pub struct Scene<'a> {
     /// What the nixie tubes' pixels blend over: the frame's fill, else the
     /// terminal's background.
     pub rest: Rgb,
-    /// 0..1: how far the nixie tubes are back at rest after an effect, from
+    /// 0..1: how far the nixie tubes, VFD or flip display are back at rest after an effect, from
     /// how it ended (`pixels::crossfade`).
     pub rest_k: f32,
     /// Whether the nixie separator is dark now, with --blink (even seconds).
     pub blink_dark: bool,
     /// 0..1: the alert pulse on each tick in the final seconds and after zero,
-    /// which nixie tubes show as a flare (other fonts flash the background).
+    /// which nixie tubes, VFDs and flip displays show as a flare (other fonts flash the background).
     pub pulse: f32,
 }
 
@@ -171,6 +184,9 @@ impl Scene<'_> {
         if self.t.vfd_look.is_some() {
             return self.vfd_color(i);
         }
+        if self.t.flip_look.is_some() {
+            return self.flip_color(i);
+        }
         self.gradient_color(i, true)
     }
 
@@ -199,8 +215,8 @@ impl Scene<'_> {
             col = col.scale(0.7 + 0.1 * wave(self.now, 2.5));
         } else if self.done {
             let k = done_pulse(self.now);
-            col = if self.t.nixie_look.is_some() || self.t.vfd_look.is_some() {
-                // Tubes flare in their own color rather than fade to the flash color.
+            col = if self.t.nixie_look.is_some() || self.t.vfd_look.is_some() || self.t.flip_look.is_some() {
+                // They flare in their own color rather than fade to the flash color.
                 col.scale(0.75 + 0.5 * k)
             } else {
                 col.lerp(self.theme.flash, k * 0.6)
@@ -219,6 +235,14 @@ impl Scene<'_> {
             return (ch != ' ').then(|| Cell {
                 ch,
                 fg: if lit { self.vfd_lit_color(i) } else { self.vfd_color(i) },
+                bg: None,
+            });
+        }
+        if self.t.flip.is_some() {
+            // Painted bars, which turn (see `flip::draw`) rather than scramble.
+            return (ch != ' ').then(|| Cell {
+                ch,
+                fg: self.flip_color(i),
                 bg: None,
             });
         }
@@ -271,13 +295,17 @@ impl Scene<'_> {
     }
 
     pub fn draw_settled(&self, f: &mut Frame) {
-        match (&self.t.nixie, &self.t.vfd) {
-            (Some(nx), _) => {
+        match (&self.t.nixie, &self.t.vfd, &self.t.flip) {
+            (Some(nx), ..) => {
                 crate::nixie::draw(self, nx, f, true);
                 self.draw_title(f);
             }
-            (_, Some(v)) => {
+            (_, Some(v), _) => {
                 crate::vfd::draw(self, v, f, true);
+                self.draw_title(f);
+            }
+            (.., Some(l)) => {
+                crate::flip::draw(self, l, f, true);
                 self.draw_title(f);
             }
             _ => self.draw_cells(f, 0),

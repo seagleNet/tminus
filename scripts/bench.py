@@ -36,6 +36,11 @@ SCEN = [
     ("vfd decrypt", ["-f", "vfd", "-e", "decrypt"]),
     ("vfd matrix", ["-f", "vfd", "-e", "matrix"]),
     ("vfd binarypath", ["-f", "vfd", "-e", "binarypath"]),
+    ("flip idle", ["-f", "flip-segment", "-e", "none"]),
+    ("flip sweep", ["-f", "flip-segment", "-e", "segmentsweep"]),
+    ("flip decrypt", ["-f", "flip-segment", "-e", "decrypt"]),
+    ("flip matrix", ["-f", "flip-segment", "-e", "matrix"]),
+    ("flip binarypath", ["-f", "flip-segment", "-e", "binarypath"]),
 ]
 SIZES = [(120, 40), (250, 70)]
 

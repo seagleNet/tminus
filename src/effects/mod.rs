@@ -15,9 +15,10 @@ pub trait Effect {
     /// Draw the effect at `t` seconds after it started. Returns true when done.
     fn draw(&mut self, sc: &Scene, t: f32, f: &mut Frame) -> bool;
 
-    /// True if it draws the whole nixie tubes itself, glow included (rather
-    /// than playing the wires over the glass).
-    fn keeps_tubes(&self) -> bool {
+    /// True if it draws the font's whole display itself: nixie tubes, glow
+    /// included, or the flip display (rather than playing the lit pixels over
+    /// the unlit rest).
+    fn draws_display(&self) -> bool {
         false
     }
 }
@@ -68,13 +69,16 @@ pub enum Kind {
     /// Nixie font only: every tube runs through all ten digits, like a nixie
     /// clock keeping its cathodes healthy
     Slotmachine,
+    /// Flip-segment font only: the bars of every character turn to show and
+    /// back, like a flip display testing itself
+    Segmentsweep,
     /// No effect at all
     #[value(name = "none")]
     Off,
 }
 
 /// The effect names for `--list-effects`, one per line. In a terminal, ones
-/// with a note (`matrix`, `matrix-heavy`, `slotmachine`, `none`) get it beside them, dimmed;
+/// with a note (`matrix`, `matrix-heavy`, `slotmachine`, `segmentsweep`, `none`) get it beside them, dimmed;
 /// piped, it's plain names for scripts.
 pub fn list(color: bool) -> String {
     use clap::ValueEnum;
@@ -208,6 +212,7 @@ impl Kind {
         match self {
             Kind::Off => 0.0,
             Kind::Slotmachine => crate::nixie::SLOT_MAX,
+            Kind::Segmentsweep => crate::flip::SWEEP_MAX,
             Kind::Expand => 1.2,
             Kind::Highlight => 1.5,
             Kind::Middleout => 1.8,
@@ -298,6 +303,7 @@ pub fn make(kind: Kind, sc: &Scene, rng: &mut impl Rng) -> Box<dyn Effect> {
     match kind {
         Kind::Off => Box::new(Settled),
         Kind::Slotmachine => crate::nixie::slot_machine(),
+        Kind::Segmentsweep => crate::flip::segment_sweep(),
         Kind::Beams => light::beams(sc, rng),
         Kind::Binarypath => motion::binarypath(sc, rng),
         Kind::Blackhole => motion::blackhole(sc, rng),
@@ -401,11 +407,13 @@ mod tests {
         let themes = theme::builtin();
         let nixie = crate::nixie::glyphs("24:59", 120, 36, crate::nixie::Style::default(), false).expect("fits");
         let vfd = |t, w, h| crate::vfd::glyphs(t, w, h, crate::vfd::Style::default(), false).expect("fits");
+        let flip = |t, w, h| crate::flip::glyphs(t, w, h, crate::flip::Style::default(), false).expect("fits");
         let layouts = [
             (font::shadow("24:59"), 120, 36),
             (font::block("1:24:59", 3), 220, 64),
             (nixie, 120, 36),
             (vfd("24:59", 160, 45), 160, 45),
+            (flip("24:59", 160, 45), 160, 45),
         ];
         let mut report = vec![];
         for (g, sw, sh) in layouts {
@@ -459,6 +467,7 @@ mod tests {
     fn measure_durations() {
         let nixie = |t, w, h| crate::nixie::glyphs(t, w, h, crate::nixie::Style::default(), false).expect("fits");
         let vfd = |t, w, h| crate::vfd::glyphs(t, w, h, crate::vfd::Style::default(), false).expect("fits");
+        let flip = |t, w, h| crate::flip::glyphs(t, w, h, crate::flip::Style::default(), false).expect("fits");
         let themes = theme::builtin();
         let layouts = [
             (font::shadow("24:59"), 80, 24),
@@ -471,6 +480,8 @@ mod tests {
             (nixie("59", 80, 24), 80, 24),
             (vfd("24:59", 160, 45), 160, 45),
             (vfd("1:24:59", 250, 70), 250, 70),
+            (flip("24:59", 160, 45), 160, 45),
+            (flip("1:24:59", 250, 70), 250, 70),
         ];
         for &kind in Kind::value_variants() {
             let mut worst: f32 = 0.0;
@@ -486,6 +497,7 @@ mod tests {
                         nixie_title: g.nixie_title.clone(),
                         vfd: g.vfd.clone(),
                         vfd_title: g.vfd_title.clone(),
+                        flip: g.flip.clone(),
                     },
                     0.0,
                     usize::MAX,
@@ -580,6 +592,11 @@ mod tests {
             (font::block("59:59", 3), 120, 40),
             (
                 crate::nixie::glyphs("12:34.5", 120, 40, crate::nixie::Style::default(), false).expect("fits"),
+                120,
+                40,
+            ),
+            (
+                crate::flip::glyphs("12:34.5", 120, 40, crate::flip::Style::default(), false).expect("fits"),
                 120,
                 40,
             ),

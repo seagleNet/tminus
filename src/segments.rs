@@ -1,6 +1,7 @@
 //! Segment characters: which bars of a 16- or 7-segment display a character
 //! shows, the bars' shapes, and how much of each pixel a shape covers. Shared
-//! between fonts made of segments; how the bars are lit is up to each.
+//! by the fonts made of segments (the VFD, the flip display); how the bars
+//! are lit or painted is up to each.
 
 pub type Pt = (f32, f32);
 
@@ -189,6 +190,9 @@ pub fn seg16_polys(bars: Bars, grid: Grid) -> Vec<Vec<Pt>> {
 #[derive(Clone, Copy)]
 pub enum Grid {
     Pixels(usize),
+    /// Pixels, with bars an even number of whole ones thick: hard edges, and
+    /// characters that are mirrored exactly.
+    Crisp(usize),
     Dots(usize),
 }
 
@@ -207,6 +211,7 @@ pub enum Grid {
 /// thickness, at least one. Unplaced, at 2 dots a pitch a middle bar lit 2
 /// rows next to 1-row bars.
 fn on_grid(t: f32, grid: Grid) -> impl Fn(f32) -> f32 {
+    const EPS: f32 = 1e-3;
     let (n, shift, off) = match grid {
         Grid::Pixels(s) => {
             // The soft edge and the full rows: centered on an edge, or a middle.
@@ -218,6 +223,8 @@ fn on_grid(t: f32, grid: Grid) -> impl Fn(f32) -> f32 {
             };
             (s, 0.5, if score(middle) < score(edge) { 0.5 } else { 0.0 })
         }
+        // Centered on an edge, an even bar covers whole pixels.
+        Grid::Crisp(s) => (s, 0.5, 0.0),
         Grid::Dots(b) => {
             // Dots lit across: centered on a dot, or between two.
             let w = t * b as f32;
@@ -227,7 +234,18 @@ fn on_grid(t: f32, grid: Grid) -> impl Fn(f32) -> f32 {
         }
     };
     let nf = n as f32;
-    move |v: f32| (((v + shift) * nf - off).round() + off) / nf - shift
+    let crisp = matches!(grid, Grid::Crisp(_));
+    move |v: f32| {
+        let at = (v + shift) * nf - off;
+        // Crisp bars halfway between two pixels go inward on both sides
+        // (`EPS`: halfway may come out a hair less).
+        let on = match crisp {
+            true if v > 1.0 => (at - 0.5 - EPS).ceil(),
+            true => (at + EPS).round(),
+            false => at.round(),
+        };
+        (on + off) / nf - shift
+    }
 }
 
 /// The 7 segments built as `bars`, `a` to `g`; with `joined`, the side bars end flat in the
@@ -241,7 +259,7 @@ pub fn seg7_polys(bars: Bars, joined: bool, grid: Grid) -> Vec<Vec<Pt>> {
     let (xl, xr) = (center(t / 2.0), center(GLYPH_W as f32 - t / 2.0));
     let (yt, ym, yb) = (center(t / 2.0), center(3.5), center(7.0 - t / 2.0));
     let small = match grid {
-        Grid::Pixels(s) if joined => Some(s),
+        Grid::Pixels(s) | Grid::Crisp(s) if joined => Some(s),
         _ => None,
     };
     // Where the joined side bars meet: the lower one starts on a pixel edge,
