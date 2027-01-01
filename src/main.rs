@@ -11,6 +11,7 @@ mod nixie;
 mod pixels;
 mod plan;
 mod scene;
+mod segments;
 mod term;
 mod theme;
 mod util;
