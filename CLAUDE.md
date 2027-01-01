@@ -35,6 +35,7 @@ MSRV job; it must stay green. `release.yml` runs on `v*` tags.
 - `glow.rs` (linear light, `add_light`, colors as floats, `is_light`, the Gaussian `blur`) and `pixels.rs` (half blocks `block`/`blocks`, cells as two colored pixels `halves`/`encode`/`blend`, the crossfade to rest after an effect): what the pixel fonts share
 - `nixie.rs`: `--font nixie` (wire digits after the IN-8-2, glass, unlit cathodes, glow; `Style` from the nixie options)
 - `vfd.rs`: `--font vfd` (an AV receiver's vacuum fluorescent display: `Look` matrix/segment/mixed, unlit dots, glow, mesh, filaments, `Icons`, `--vfd-panel`; `Style` from the VFD options plus the shared `--unlit/--glow/--brightness/--blink`)
+- `segments.rs`: the segment characters of the VFD, apart from how they are lit: the 16- and 7-segment tables, the bars' polygons (`Bars`, placed by `on_grid`) and their pixel `coverage`
 
 ## Design rules (non-obvious; keep them)
 
