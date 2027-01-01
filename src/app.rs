@@ -161,18 +161,25 @@ fn draw_canvas(
     let vfd = sc.t.vfd.is_some() || sc.t.vfd_title.is_some();
     let Some((fx, start)) = effect else {
         sc.draw_settled(f);
-        if (tubes || vfd) && sc.rest_k < 1.0 {
+        if (tubes || vfd || sc.t.flip.is_some()) && sc.rest_k < 1.0 {
             pixels::crossfade(sc, fx_last, f);
         }
         return false;
     };
     let t = (now - *start) as f32;
-    if vfd {
+    if let Some(l) = &sc.t.flip
+        && !fx.draws_display()
+    {
+        // The effect plays the painted pixels over the hidden bars.
+        let done = crate::flip::under_effect(sc, l, f, |f| fx.draw(sc, t, f));
+        fx_last.clone_from(f);
+        done
+    } else if vfd {
         // The effect plays the lit pixels over the display drawn unlit.
         let done = crate::vfd::under_effect(sc, f, |f| fx.draw(sc, t, f));
         fx_last.clone_from(f);
         done
-    } else if !tubes || fx.keeps_tubes() {
+    } else if !tubes || fx.draws_display() {
         fx.draw(sc, t, f)
     } else {
         // The effect plays the nixie wires over the glass, and lights it.
@@ -186,7 +193,7 @@ fn draw_canvas(
 /// Stop the playing effect; after one that played the nixie wires, the
 /// clock crosses over to rest from its last frame (`fx_end`).
 fn end_effect(effect: &mut Option<(Box<dyn effects::Effect>, f64)>, fx_end: &mut f64, now: f64) {
-    if effect.take().is_some_and(|(fx, _)| !fx.keeps_tubes()) {
+    if effect.take().is_some_and(|(fx, _)| !fx.draws_display()) {
         *fx_end = now;
     }
 }
@@ -588,7 +595,7 @@ impl<'a> App<'a> {
             || flashing(self.finished_at)
             || flashing(self.switched_at)
             || self.target.nixie.is_some() && (self.cli.flicker || now - self.fx_end.0 < pixels::REST_FADE)
-            || self.target.vfd.is_some() && now - self.fx_end.0 < pixels::REST_FADE
+            || (self.target.vfd.is_some() || self.target.flip.is_some()) && now - self.fx_end.0 < pixels::REST_FADE
     }
 
     /// How long an idle frame may sleep: until the shown second changes, capped
@@ -665,6 +672,8 @@ impl<'a> App<'a> {
             .filter(|k| k.max_duration() <= budget)
             // Only nixie tubes have digits to run through.
             .filter(|&k| k != effects::Kind::Slotmachine || self.target.nixie.is_some())
+            // And only a flip display has bars to turn.
+            .filter(|&k| k != effects::Kind::Segmentsweep || self.target.flip.is_some())
             .collect();
         if fits.len() > 1 {
             fits.into_iter().filter(|k| Some(*k) != self.last_effect).collect()
@@ -989,6 +998,11 @@ impl<'a> App<'a> {
             }
         };
         let rows = sh - self.footer_height() - edges;
+        let styles = font::Styles {
+            nixie: self.nixie_style(),
+            vfd: self.vfd_style(),
+            flip: self.flip_style(),
+        };
         let face = |title: Option<&font::Glyphs>| {
             let title_h = title.map_or(0, |g| (g.h + gap_under(g)) as i32);
             font::render(
@@ -997,8 +1011,7 @@ impl<'a> App<'a> {
                 (sw - 2).max(1) as usize,
                 (rows - title_h - 2).max(1) as usize,
                 cli.scale.map(usize::from),
-                self.nixie_style(),
-                self.vfd_style(),
+                styles,
                 // A done-text may wrap; the clock never does.
                 self.completed() && cli.done_text.is_some(),
             )
@@ -1034,6 +1047,7 @@ impl<'a> App<'a> {
         self.target.title_row = title_row;
         self.target.nixie_look = (cli.font == font::FontKind::Nixie).then(|| self.nixie_style());
         self.target.vfd_look = (cli.font == font::FontKind::Vfd).then(|| self.vfd_style());
+        self.target.flip_look = (cli.font == font::FontKind::FlipSegment).then(|| self.flip_style());
         let relayout = self.target.update(glyphs, now, fx_until);
         self.layout_key = Some(key);
         relayout
@@ -1289,13 +1303,13 @@ impl<'a> App<'a> {
         Some(rest.lerp(theme.alert, p))
     }
 
-    /// Whether the alert flares the clock (nixie tubes, VFD) rather than
+    /// Whether the alert flares the clock (nixie tubes, VFD, flip display) rather than
     /// flashing the background, which would rewrite the whole screen each frame.
     fn flares(&self) -> bool {
-        self.target.nixie.is_some() || self.target.vfd.is_some()
+        self.target.nixie.is_some() || self.target.vfd.is_some() || self.target.flip.is_some()
     }
 
-    /// The alert pulse for nixie tubes and VFDs to flare with (0 with other fonts).
+    /// The alert pulse for nixie tubes, VFDs and flip displays to flare with (0 with other fonts).
     fn tube_pulse(&self, now: f64) -> f32 {
         if self.flares() { self.alert_pulse(now) } else { 0.0 }
     }
@@ -1603,6 +1617,10 @@ impl<'a> App<'a> {
             "vfd"
         } else if self.target.vfd_look.is_some() {
             "vfd fallback (doesn't fit)"
+        } else if self.target.flip.is_some() {
+            "flip display"
+        } else if self.target.flip_look.is_some() {
+            "flip display fallback (doesn't fit)"
         } else {
             "-"
         };
@@ -1912,6 +1930,19 @@ impl<'a> App<'a> {
             panel: cli.vfd_panel,
             icons: !cli.no_vfd_icons && !cli.clock,
             nerd: !cli.no_nerdfont,
+            blink: cli.blink,
+        }
+    }
+
+    /// The flip-segment options.
+    fn flip_style(&self) -> crate::flip::Style {
+        let cli = self.cli;
+        crate::flip::Style {
+            look: cli.flip_style,
+            tint: cli.flip_color,
+            unlit: f32::from(cli.unlit) / 100.0,
+            brightness: f32::from(cli.brightness) / 100.0,
+            panel: cli.flip_panel,
             blink: cli.blink,
         }
     }

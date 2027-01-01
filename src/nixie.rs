@@ -1406,6 +1406,7 @@ fn sized(lines: &[Line], tube_w: usize, style: Style) -> Glyphs {
             field,
         }),
         nixie_title: None,
+        flip: None,
         vfd: None,
         vfd_title: None,
     }
@@ -2567,7 +2568,7 @@ impl Effect for SlotMachine {
         t >= slot_duration(tubes)
     }
 
-    fn keeps_tubes(&self) -> bool {
+    fn draws_display(&self) -> bool {
         true
     }
 }

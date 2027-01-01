@@ -826,6 +826,7 @@ fn build(rows: &[Row], mode: Mode, style: Style) -> Glyphs {
             icons: g.icons,
         }),
         vfd_title: None,
+        flip: None,
     }
 }
 

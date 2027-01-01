@@ -5,6 +5,7 @@ mod config;
 mod control;
 mod debug;
 mod effects;
+mod flip;
 mod font;
 mod glow;
 mod nixie;
@@ -311,12 +312,16 @@ fn main() -> ExitCode {
 
 /// The effects to pick from at each moment. Intro and at-zero effects fall
 /// back to --effect when not given; that defaults to all effects, or with
-/// nixie tubes to their own `slotmachine`.
+/// nixie tubes and the flip display to their own `slotmachine` and `segmentsweep`.
 fn effect_pools(cli: &Cli) -> effects::Pools {
     let all = effects::default_pool();
     let mut effect = effects::resolve(&cli.effect, &all);
-    if effect.is_empty() && cli.font == crate::font::FontKind::Nixie {
-        effect = vec![effects::Kind::Slotmachine];
+    if effect.is_empty() {
+        match cli.font {
+            crate::font::FontKind::Nixie => effect = vec![effects::Kind::Slotmachine],
+            crate::font::FontKind::FlipSegment => effect = vec![effects::Kind::Segmentsweep],
+            _ => {}
+        }
     }
     // `--zero-effect -burn` takes burn out of the --effect list.
     let base = if effect.is_empty() { &all } else { &effect };
@@ -811,7 +816,7 @@ mod tests {
     }
 
     #[test]
-    fn nixie_tubes_default_to_the_slot_machine() {
+    fn nixie_and_flip_default_to_their_own_effects() {
         use crate::effects::Kind;
         use clap::Parser;
         let pools = |args: &[&str]| super::effect_pools(&crate::cli::Cli::try_parse_from(args).unwrap());
@@ -832,6 +837,11 @@ mod tests {
         assert_eq!(
             pools(&["t-", "5m", "--font", "nixie", "--zero-effect", "burn"]).zero,
             [Kind::Burn]
+        );
+        let flip = pools(&["t-", "5m", "--font", "flip-segment"]);
+        assert_eq!(
+            (flip.intro, flip.replay),
+            (vec![Kind::Segmentsweep], vec![Kind::Segmentsweep])
         );
         assert!(pools(&["t-", "5m"]).replay.len() > 30);
         assert!(pools(&["t-", "5m", "--font", "nixie", "-e", "all"]).replay.len() > 30);
@@ -869,19 +879,7 @@ mod tests {
     #[test]
     fn accents_fold_and_other_text_stays_whole() {
         use crate::font::{self, FontKind};
-        let render = |text, kind, scale| {
-            font::render(
-                text,
-                kind,
-                200,
-                50,
-                scale,
-                crate::nixie::Style::default(),
-                crate::vfd::Style::default(),
-                false,
-            )
-            .chars
-        };
+        let render = |text, kind, scale| font::render(text, kind, 200, 50, scale, font::Styles::default(), false).chars;
         assert_eq!(font::fold("Café Ölçüm"), "Cafe Olcum");
         // One letter from each run of the table, and ones with no single base letter.
         assert_eq!(
@@ -893,6 +891,7 @@ mod tests {
             (FontKind::Auto, None),
             (FontKind::Nixie, None),
             (FontKind::Vfd, None),
+            (FontKind::FlipSegment, None),
             (FontKind::Auto, Some(2)),
         ] {
             assert_eq!(
